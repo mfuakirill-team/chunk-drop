@@ -111,7 +111,7 @@ func pick(cands []Candidate, via string) *Candidate {
 var virtualAdapters = []string{
 	"vethernet", "wsl", "hyper-v", "virtual", "vbox", "vmware",
 	"docker", "veth", "virbr", "loopback", "tap", "tun", "vpn",
-	"tailscale", "zerotier", "hamachi", "ppp",
+	"tailscale", "zerotier", "hamachi", "ppp", "p2p-wlan",
 }
 
 func virtualAdapter(name string) bool {

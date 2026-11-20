@@ -620,7 +620,106 @@ can tell "hub reachable, tunnel broken" apart from "hub unreachable".
 
 ---
 
-## 6. What's safe / what to keep private
+## 6. Direct link (engine ↔ engine over WiFi Direct)
+
+For the case the LAN mesh can't cover: **two engines on DIFFERENT WiFi
+networks** (your laptop on the café WiFi, your desktop on the home WiFi;
+or a phone-hotspot laptop) that are in radio range of each other. Direct
+link forms a peer-to-peer Wi-Fi link *next to* each machine's normal
+WiFi — nobody switches networks, nothing re-connects, and the sync mesh
+(discovery beacons, chunk pulls) flows over the new interface
+automatically.
+
+- **Engine ↔ engine only.** WiFi Direct has no browser/phone-side
+  story — iPhone and macOS cannot join. Phones and Macs keep using the
+  normal WiFi/hub mesh.
+- **Fully offline.** The rendezvous (finding the peer, deciding roles,
+  pairing) never touches the hub or the internet — two engines in a
+  bunker link up.
+- **Persistent.** Once up, the link stays while both engines run.
+- **Trust unchanged.** Pairing (WPS push-button) is transport, not
+  trust — every request over the link still carries `X-ChunkDrop-Key`
+  and is gated by the group key exactly like on the LAN.
+- **Safe by construction.** The engine *probes* before touching the
+  radio; a driver that can't run P2P next to the normal WiFi reports
+  `unsupported` (with the reason, on the dashboard card) and the WiFi
+  is never touched. On is the default (`wifi_direct = "auto"`), off via
+  the dashboard card, `engine.toml`, or `--wifi-direct off`.
+
+### 6.1 How a link forms (arbitration, hub-free)
+
+Each engine advertises a marker — `ChunkDrop-<id8>` where `<id8>` is 8
+hex chars of its device ID, plus `-C` when it *can take the client
+role* — in the Wi-Fi Direct beacon (Linux: the P2P device name;
+Windows: the legacy SSID + a vendor information element). When a peer
+with the marker is seen:
+
+| Situation | Outcome |
+|---|---|
+| Peer has no `-C` (Windows build: advertise-only) | Peer must be the group owner → we join it |
+| Both have `-C` (Linux ↔ Linux) | Smaller device ID becomes group owner, the other joins — both sides compute the same answer, no negotiation |
+| Neither has `-C` (Windows ↔ Windows) | Both just advertise; the dashboard honestly reports that a link needs a newer build or a manual join |
+
+### 6.2 Platform notes
+
+**Windows (group owner).** The engine drives WinRT's
+`WiFiDirectAdvertisementPublisher` through a small embedded PowerShell
+script — legacy mode, which is what makes the group connectable by
+non-Windows peers and runs Windows' own DHCP on the group
+(`192.168.137.x`-style), so joiners get addresses with no work on the
+Windows side. First run may pop a Windows firewall prompt for the
+engine — allow it (§Setup in DEVICE-TESTS.md). A client connecting
+shows up as a `Local Area Connection* N` virtual adapter; the
+dashboard card turns `up` when it has an address.
+
+**Linux (group owner or client).** The engine talks to
+`wpa_supplicant` over the system D-Bus (the same instance
+NetworkManager drives; wpa_supplicant must be built with CONFIG_P2P —
+every mainstream distro is). Two privileges are needed, once:
+
+```sh
+# talk to wpa_supplicant (its D-Bus policy allows the netdev group):
+sudo usermod -aG netdev $USER      # log out/in afterwards
+# bring the p2p group interface up + assign its address:
+sudo setcap cap_net_admin=ep ./engine
+```
+
+As the client, the engine joins the peer's group (WPS push-button) and
+gets an address: **DHCP first** (a Windows group owner runs its own
+server; dhcpcd/dhclient), falling back to **IPv4 link-local**
+(`169.254.x.x`) when no DHCP server answers — which is the norm when
+the group owner is another Linux engine, because Linux group owners
+run no DHCP server. As group owner (Linux↔Linux, smaller ID), the
+engine addresses its side with IPv4LL directly; both sides converge on
+the same scheme without negotiating.
+
+**macOS / other.** No public WiFi-Direct story → the card reports
+`unsupported: direct link bring-up not implemented on this OS yet`.
+Nothing else changes.
+
+### 6.3 Reading the card
+
+The dashboard's **Direct link** card (local-only, group-key gated;
+`GET/POST /api/direct`) shows one of:
+
+| State | Meaning |
+|---|---|
+| `off` | Toggle off — the radio is untouched. |
+| `unsupported` | Host/driver can't (detail says why; re-probed every 60 s — plugging in a Wi-Fi dongle or starting wpa_supplicant is picked up without a restart). |
+| `searching` | Enabled, listening for another ChunkDrop engine's marker. |
+| `group-owner` | Advertising a group, waiting for the peer to join (or, Windows: advertising — this build only advertises). |
+| `client` | Joined the peer's group. |
+| `up` | Link formed and the group interface has an address — the detail names it (`direct link up on p2p-wlan0-0`); discovery + sync now flow over it. |
+
+Troubleshooting: the detail line on the card is the honest reason —
+missing `ip` (iproute2), wpa_supplicant absent/no netdev group, no
+CAP_NET_ADMIN, "vendor IE rejected" (harmless — the SSID still carries
+the marker). The normal WiFi connection is never replaced or torn
+down by any of these paths.
+
+---
+
+## 7. What's safe / what to keep private
 
 - **The QR link is the transfer's secret.** Anyone on the LAN with the
   link can fetch (only) that session's files. It lives in the URL
@@ -640,7 +739,7 @@ can tell "hub reachable, tunnel broken" apart from "hub unreachable".
 
 ---
 
-## 7. CLI reference
+## 8. CLI reference
 
 ```
 engine                  start the sender dashboard server
@@ -649,6 +748,7 @@ engine version
 engine help
 engine --port <n>       bind a different port (default 8090 / config)
 engine --bind <ip>      advertise a specific LAN IP in the QR
+engine --wifi-direct auto|off   Direct link on/off (default: config, auto)
 ```
 
 Exit codes: 0 clean shutdown (`Ctrl+C`/SIGTERM), 1 fatal startup error
@@ -657,7 +757,7 @@ interfaces once before giving up.
 
 ---
 
-## 8. FAQ
+## 9. FAQ
 
 **Does the sender upload anything anywhere?** No. Bytes stream from the
 sender's disk to the receiver's browser over your LAN. No server, cloud,
@@ -683,7 +783,7 @@ browser, and the exact step from this guide.
 
 ---
 
-## 9. Milestone status (what's implemented)
+## 10. Milestone status (what's implemented)
 
 | Area | Status |
 |---|---|
@@ -700,6 +800,7 @@ browser, and the exact step from this guide.
 | VPS hub: presence + WebRTC signaling + WSS relay fallback | ✅ step ③ (`DEPLOY-VPS.md`) |
 | Upload direction (phone → PC) | ✅ M1 |
 | Internet mode via VPS hub | ✅ M2 steps ①–⑤ (presence, tunnel, relay fallback, global mesh mode, live speed columns) |
+| Direct link (engine↔engine WiFi Direct, different WiFi networks) | ✅ feature D — Windows↔Linux + Linux↔Linux paths built; real-radio pass pending (DEVICE-TESTS.md §G) |
 | Resume-after-close for receivers | ⬜ M3 |
 | Real-device test matrix (iPhone/Android/Windows engines) | ⬜ needs hardware |
 | Service worker / offline caching | ⬜ deliberately none (§4.9) |

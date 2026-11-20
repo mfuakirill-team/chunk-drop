@@ -100,6 +100,59 @@ real devices. ~30 minutes with two laptops + a phone. Tick as you go.
 - [ ] 24 h later (or if you skip waiting: edit the TTL in code) — old
       session keys rejected with `401`.
 
+## G. Direct link (engine↔engine WiFi Direct, feature D)
+
+Two laptops in radio range on **different** WiFi networks (or one on a
+phone hotspot) — nothing else. The engine's own WiFi must stay
+connected the whole time. `USAGE.md` §6 explains the mechanism.
+
+Setup:
+
+- [ ] Linux: `sudo usermod -aG netdev $USER` (re-login) +
+      `sudo setcap cap_net_admin=ep ./engine`; `wpa_supplicant`
+      running (normal distro default). Dashboard card shows the state
+      with a **detail line** at all times — never blank.
+- [ ] Windows: first start → allow the firewall prompt for the engine.
+- [ ] Both engines on (`wifi_direct` default `auto`), each in a
+      different network.
+
+Tests:
+
+- [ ] **Linux ↔ Linux, different networks**: cards converge — the
+      smaller-ID8 engine reports `group-owner` (advertising), the
+      other `client` → both `up` with the `p2p-wlan0-…` interface name
+      in the detail. Each engine's **LAN clients** card now lists the
+      peer **through the P2P interface** (beacons ride it), while each
+      is STILL connected to its own WiFi. Kill the P2P link on one
+      side (dashboard toggle off → on): the other returns to
+      `searching`, then re-forms (roles may swap — same rule decides).
+- [ ] **Windows (GO) ↔ Linux (client)**: the Linux engine sees the
+      Windows marker (no `-C`) → `client` → `up`; the Windows card
+      shows the `Local Area Connection*` group adapter. Transfer a
+      file over it (PC↔PC sync folder or a receive link with the
+      machine's LAN IP replaced by the P2P address from the card
+      detail — `192.168.137.x` from Windows' DHCP, or `169.254.x.x`
+      IPv4LL on Linux↔Linux).
+- [ ] **Group key still gates the link**: stop the key server on one
+      side (`USAGE.md` §5.0) — the P2P peer disappears from the peers
+      card even though the radio link is up (401s), proving pairing is
+      transport, not trust.
+- [ ] **Normal WiFi untouched through all of it**: internet still
+      works on both machines the entire time; the card never reports a
+      state without a reason (check the detail during `searching`).
+- [ ] **Windows ↔ Windows**: both cards honestly report
+      advertise-only (`group-owner` + detail saying this build only
+      advertises) — no fake `up`.
+- [ ] **Off really is off**: toggle `off` on both → no Wi-Fi Direct
+      virtual adapters appear (`ip addr` / `Get-NetAdapter
+      -InterfaceDescription '*Wi-Fi Direct*'`); normal WiFi carries on.
+
+Known-risk areas for iteration (device feedback wanted): whether
+Windows' legacy-mode publisher accepts the vendor IE (the card may
+show a harmless "vendor IE rejected" warning — the SSID still carries
+the marker), PBC join latency of a legacy GO from wpa_supplicant, and
+the exact naming of the Windows group adapter across driver builds.
+
 ---
 
 **When all boxes tick**: M0 + M1 device acceptance is done. After

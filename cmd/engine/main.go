@@ -307,10 +307,12 @@ func run(portFlag int, bindFlag string, noBrowser bool, directFlag string) error
 	// Device-level, NOT part of the per-key mesh incarnations — the
 	// radio link exists regardless of the group key, and trust on it
 	// is enforced per request (X-ChunkDrop-Key) exactly like on the
-	// LAN. The OS bring-up backends land in the next feature steps;
-	// until one is registered the manager reports "unsupported" with
-	// the reason instead of touching the radio.
-	directMgr := direct.New(cfg.WiFiDirect != config.WiFiDirectOff, log.Printf, nil)
+	// LAN. The OS backend is registered by GOOS (Linux:
+	// wpa_supplicant over D-Bus; Windows: WinRT via PowerShell;
+	// elsewhere: none → "unsupported" with the reason).
+	directMgr := direct.New(cfg.WiFiDirect != config.WiFiDirectOff,
+		direct.Self{ID: deviceID, Name: lanip.Hostname()},
+		log.Printf, direct.NewBackend())
 	directCtx, directCancel := context.WithCancel(context.Background())
 	defer directCancel()
 	go directMgr.Run(directCtx)
@@ -340,6 +342,16 @@ func run(portFlag int, bindFlag string, noBrowser bool, directFlag string) error
 	}
 
 	bindAddr := lanip.BindAddr(candidates, advertise, cfg.Port)
+	// Direct link on (feature D): the P2P group interface appears at
+	// runtime with its own address (169.254.x / 192.168.137.x) — a
+	// single-IP bind would make the engine unreachable over it and
+	// starve the whole mesh path. Bind wildcard unless the user
+	// explicitly pinned an IP (the QR still advertises the picked
+	// LAN IP below).
+	if directMgr.Enabled() && bindFlag == "" && cfg.BindIP == "" {
+		bindAddr = net.JoinHostPort("0.0.0.0", itoa(cfg.Port))
+		log.Printf("direct link on — binding all interfaces (the P2P group interface appears at runtime)")
+	}
 	ln, err := net.Listen("tcp", bindAddr)
 	if err != nil {
 		// Binding a specific interface can fail (VPN half-down); retry all.
