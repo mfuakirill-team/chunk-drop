@@ -171,35 +171,54 @@ func (b *linuxBackend) Link(ctx context.Context, self Self, onState func(string,
 		return fmt.Errorf("set P2P device name: %w (netdev group missing? wpa_supplicant without P2P support?)", err)
 	}
 
-	// Signal subscription: everything the P2P machinery tells us
-	// arrives on the interface object (DeviceFound, GroupStarted,
-	// GroupFinished).
+	// Signal subscription: the P2P machinery (DeviceFound, GroupStarted,
+	// GroupFinished) is announced on the fi.w1.wpa_supplicant1.Interface.
+	// P2PDevice D-Bus interface — and the EMITTING object is the parent
+	// radio interface, which is NOT always the object we operate on
+	// (wpa_supplicant ≥2.10 creates a separate p2p-dev-<ifname>
+	// management interface when the driver supports it, and its parent
+	// is the real radio). Subscribe on every interface wpa_supplicant
+	// registered so the emitting object is always covered.
 	ch := make(chan *dbus.Signal, 16)
-	if err := conn.AddMatchSignal(
-		dbus.WithMatchObjectPath(ifPath),
-		dbus.WithMatchInterface(ifIface),
-	); err != nil {
-		return fmt.Errorf("subscribe P2P signals: %w", err)
+	sigPaths := map[dbus.ObjectPath]bool{}
+	for _, p := range ifPaths {
+		sigPaths[p] = true
+		if err := conn.AddMatchSignal(
+			dbus.WithMatchObjectPath(p),
+			dbus.WithMatchInterface(p2pIface),
+		); err != nil {
+			return fmt.Errorf("subscribe P2P signals: %w", err)
+		}
 	}
 	conn.Signal(ch)
 	defer func() {
 		conn.RemoveSignal(ch)
-		// Also drop the bus match rule — every Link session adds one,
-		// and restarts would otherwise accumulate them daemon-side.
-		_ = conn.RemoveMatchSignal(
-			dbus.WithMatchObjectPath(ifPath),
-			dbus.WithMatchInterface(ifIface),
-		)
+		// Also drop the bus match rules — every Link session adds one
+		// per interface, and restarts would otherwise accumulate them
+		// daemon-side.
+		for _, p := range ifPaths {
+			_ = conn.RemoveMatchSignal(
+				dbus.WithMatchObjectPath(p),
+				dbus.WithMatchInterface(p2pIface),
+			)
+		}
 		// Tear down with the LOCAL handles, not b.conn: an external
 		// Down (stopLink) may have run and nil'd them mid-flight while
 		// this loop still sent one more Find — the local teardown is
 		// what guarantees the radio is quiet when Link returns.
-		_ = ifc.Call(ifIface+".Disconnect", 0).Err
-		_ = ifc.Call(ifIface+".StopFind", 0).Err
+		_ = ifc.Call(p2pIface+".Disconnect", 0).Err
+		_ = ifc.Call(p2pIface+".StopFind", 0).Err
 		b.Down() // idempotent: also clears the backend's stored handles
 	}()
 
-	if err := ifc.Call(ifIface+".Find", 0, map[string]dbus.Variant{}).Err; err != nil {
+	// P2P methods (Find/StopFind/Connect/Disconnect/GroupAdd) live on
+	// the Interface.P2PDevice D-Bus interface — calling them with the
+	// bare Interface name gets wpa_supplicant's UnknownMethod before
+	// any P2P logic runs (the dispatcher matches method AND interface).
+	// The handlers forward to the P2P management interface internally,
+	// so the object we call on does not matter — only the interface
+	// name does.
+	if err := ifc.Call(p2pIface+".Find", 0, map[string]dbus.Variant{}).Err; err != nil {
 		return fmt.Errorf("P2P find: %w (wpa_supplicant built without P2P? CONFIG_P2P)", err)
 	}
 
@@ -219,8 +238,8 @@ func (b *linuxBackend) Link(ctx context.Context, self Self, onState func(string,
 			}
 			// Re-round discovery: stop + start Find so peers that
 			// became group owners in the meantime are re-seen.
-			_ = ifc.Call(ifIface+".StopFind", 0).Err
-			if err := ifc.Call(ifIface+".Find", 0, map[string]dbus.Variant{}).Err; err != nil {
+			_ = ifc.Call(p2pIface+".StopFind", 0).Err
+			if err := ifc.Call(p2pIface+".Find", 0, map[string]dbus.Variant{}).Err; err != nil {
 				return fmt.Errorf("P2P re-find: %w", err)
 			}
 			for p := range attempted {
@@ -235,7 +254,7 @@ func (b *linuxBackend) Link(ctx context.Context, self Self, onState func(string,
 			if ctx.Err() != nil {
 				return nil // canceled during teardown — no more radio work
 			}
-			if sig.Path != ifPath {
+			if !sigPaths[sig.Path] {
 				continue
 			}
 			switch {
@@ -256,7 +275,7 @@ func (b *linuxBackend) Link(ctx context.Context, self Self, onState func(string,
 				// dropped us: back to searching, resume discovery.
 				onState(StateSearching, "group ended — searching again")
 				attempted = map[dbus.ObjectPath]time.Time{}
-				_ = ifc.Call(ifIface+".Find", 0, map[string]dbus.Variant{}).Err
+				_ = ifc.Call(p2pIface+".Find", 0, map[string]dbus.Variant{}).Err
 			}
 		}
 	}
@@ -293,13 +312,13 @@ func (b *linuxBackend) arbitrate(ctx context.Context, conn *dbus.Conn, ifc dbus.
 	if self.ID8() < peerID8 {
 		// Both can join and our ID is smaller → we become GO. The
 		// peer keeps scanning and joins once it sees our group.
-		if err := ifc.Call(ifIface+".GroupAdd", 0, map[string]dbus.Variant{
+		if err := ifc.Call(p2pIface+".GroupAdd", 0, map[string]dbus.Variant{
 			"persistent": dbus.MakeVariant(false),
 		}).Err; err != nil {
 			onState(StateSearching, fmt.Sprintf("becoming group owner failed: %v — retrying", err))
 			return
 		}
-		_ = ifc.Call(ifIface+".StopFind", 0).Err
+		_ = ifc.Call(p2pIface+".StopFind", 0).Err
 		onState(StateSearching, "advertising as group owner (smaller device ID) — waiting for "+peerID8)
 		return
 	}
@@ -313,10 +332,13 @@ func (b *linuxBackend) arbitrate(ctx context.Context, conn *dbus.Conn, ifc dbus.
 // the Connect round trip so a wedged bus cannot stall the signal loop.
 func (b *linuxBackend) join(ctx context.Context, ifc dbus.BusObject, peerPath dbus.ObjectPath, onState func(string, string), what string) {
 	onState(StateSearching, what+"…")
-	err := ifc.CallWithContext(ctx, ifIface+".Connect", 0, map[string]dbus.Variant{
+	// Argument keys are wpa's own lowercase names ("wps_method", not
+	// "method"); peer is the Peer object path, join=true associates to
+	// the peer's already-operating group.
+	err := ifc.CallWithContext(ctx, p2pIface+".Connect", 0, map[string]dbus.Variant{
 		"peer":       dbus.MakeVariant(peerPath),
 		"persistent": dbus.MakeVariant(false),
-		"method":     dbus.MakeVariant("pbc"),
+		"wps_method": dbus.MakeVariant("pbc"),
 		"join":       dbus.MakeVariant(true),
 	}).Err
 	if err != nil {
@@ -326,8 +348,11 @@ func (b *linuxBackend) join(ctx context.Context, ifc dbus.BusObject, peerPath db
 
 // groupStarted handles a formed P2P group: report the role state and
 // bring the group interface onto the mesh (up + IPv4). role is "GO"
-// or "client"; dict["group"] is the group interface's object path.
-// ctx bounds the address bring-up (DHCP especially).
+// or "client"; the dict's "interface_object" is the object path of the
+// interface the group runs on (the GroupStarted signal creates a NEW
+// interface for the group, e.g. p2p-wlan0-0 — its Ifname property is
+// the kernel interface name we need). ctx bounds the address bring-up
+// (DHCP especially).
 func (b *linuxBackend) groupStarted(ctx context.Context, conn *dbus.Conn, sig *dbus.Signal, onState func(string, string), onIface func(string)) {
 	if len(sig.Body) == 0 {
 		return
@@ -337,7 +362,7 @@ func (b *linuxBackend) groupStarted(ctx context.Context, conn *dbus.Conn, sig *d
 		return
 	}
 	role, _ := dict["role"].Value().(string)
-	groupPath, isPath := dict["group"].Value().(dbus.ObjectPath)
+	ifObjPath, isPath := dict["interface_object"].Value().(dbus.ObjectPath)
 	if !isPath {
 		return
 	}
@@ -346,9 +371,9 @@ func (b *linuxBackend) groupStarted(ctx context.Context, conn *dbus.Conn, sig *d
 		state, roleDetail = StateGroupOwner, "group owner — client joined"
 	}
 
-	group := conn.Object(dbusBusName, groupPath)
+	ifObj := conn.Object(dbusBusName, ifObjPath)
 	var ifname string
-	_ = group.StoreProperty(ifIface+".Ifname", &ifname)
+	_ = ifObj.StoreProperty(ifIface+".Ifname", &ifname)
 	if ifname == "" {
 		onState(state, roleDetail+" (group interface name unknown)")
 		return
@@ -444,7 +469,7 @@ func (b *linuxBackend) Down() error {
 		return nil
 	}
 	ifc := conn.Object(dbusBusName, ifPath)
-	_ = ifc.Call(ifIface+".Disconnect", 0).Err
-	_ = ifc.Call(ifIface+".StopFind", 0).Err
+	_ = ifc.Call(p2pIface+".Disconnect", 0).Err
+	_ = ifc.Call(p2pIface+".StopFind", 0).Err
 	return nil
 }
