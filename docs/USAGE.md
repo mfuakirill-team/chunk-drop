@@ -121,6 +121,7 @@ Edit `engine.toml`; restart the engine after changes.
 | `hub_channel` | `auto` | Hub connection channel (M3): `auto` = plain `wss` first, and on dial/verification failure fall back to **inner TLS over `ws://`** (for networks whose proxy intercepts the outer TLS handshake); `tls` = wss only; `ws-tls` = inner-TLS only. `GET /api/hub` shows the channel in use. |
 | `hub_cert_pin` | *(empty)* | Optional SPKI pin of the hub's TLS certificate, `sha256/<base64>` (comma-separated list allowed for key rotation; `make pin HOST=drop.404.mn` prints the current value). Enforced **in addition to** normal chain verification: a proxy whose root CA is trusted by your OS can no longer silently read hub traffic — the connection aborts loudly instead. On MITM networks this pins the inner-TLS channel to the genuine hub key. |
 | `hub_ws_url` | *(derived)* | Override for the `ws://` endpoint the inner-TLS channel dials. Empty = derived from `hub_url` (same host and path, `ws://`, port 443 dropped). Only needed when the port-80 endpoint lives on a nonstandard port/path. |
+| `wifi_direct` | `auto` | **Direct link** (engine↔engine WiFi Direct): `auto` = on — the engine probes whether the Wi-Fi driver can run a P2P link *next to* your normal WiFi; a host that can't reports `unsupported` and the radio is never touched, so your WiFi can never be broken by it. `off` = feature disabled entirely. The dashboard's Direct link card writes this; `--wifi-direct auto\|off` overrides on the command line. Phones/macOS cannot join a Direct link — they always use the normal WiFi/hub mesh. |
 | `allow_remote_dashboard` | `false` | Dashboard/control access from **other devices**. Off: the dashboard works only on the engine machine itself (loopback or its own LAN address); other devices get a 404 even with the group key. Turn on only for headless engines (e.g. a NAS whose dashboard you open from a laptop). Receiving links always work from other devices regardless. |
 | `receive_dir` | *(M1)* | Where received uploads land (upload direction ships in M1). |
 | `max_upload_bytes` | `106253862144` | Per-transfer upload cap (M1). Ignore for now. |
@@ -140,6 +141,7 @@ directory.
 ./engine --port 8091         # one-off port override
 ./engine --bind 192.168.1.20 # pin the advertised LAN IP (see §5.4)
 ./engine --no-browser        # do not auto-open the dashboard on start
+./engine --wifi-direct off   # one-off Direct-link off (config wins otherwise)
 ./engine --debug             # verbose logs: every request, chunk, step
 ./engine --log-level warn    # quiet: info hidden (debug|info|warn|error)
 ./engine help                # all flags + the file paths of THIS setup

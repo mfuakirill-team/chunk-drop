@@ -30,6 +30,7 @@ import (
 	"chunkdrop/internal/api"
 	"chunkdrop/internal/config"
 	"chunkdrop/internal/device"
+	"chunkdrop/internal/direct"
 	"chunkdrop/internal/discovery"
 	"chunkdrop/internal/diskspace"
 	"chunkdrop/internal/hubclient"
@@ -75,6 +76,7 @@ func main() {
 	debug := fs.Bool("debug", false, "debug mode — verbose logging of every step and error")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	noBrowser := fs.Bool("no-browser", false, "do not open the dashboard in a browser on start")
+	wifiDirect := fs.String("wifi-direct", "", "Direct link (WiFi Direct) mode: auto|off (default: from config, auto = on)")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		log.Fatal(err)
 	}
@@ -99,8 +101,14 @@ func main() {
 		}
 		logx.SetLevel(lvl)
 	}
+	// --wifi-direct overrides engine.toml (same vocabulary).
+	if *wifiDirect != "" {
+		if !config.ValidDirectMode(*wifiDirect) {
+			log.Fatalf("--wifi-direct: unknown mode %q (auto|off)", *wifiDirect)
+		}
+	}
 
-	if err := run(*port, *bind, *noBrowser); err != nil {
+	if err := run(*port, *bind, *noBrowser, *wifiDirect); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -127,6 +135,10 @@ Options:
                         default route wins — pin it if a VPN or virtual
                         adapter is picked instead of your real LAN IP)
   --no-browser          do not open the dashboard in a browser on start
+  --wifi-direct auto|off  Direct link (WiFi Direct) on/off
+                        (default: from config, auto = on; on hosts whose
+                        Wi-Fi driver cannot run Direct next to the normal
+                        WiFi, "auto" reports unsupported and touches nothing)
   --debug               verbose logs: every request, chunk and step
   --log-level LEVEL     noise filter: debug|info|warn|error (default: info)
                         (--debug is shorthand for --log-level debug)
@@ -148,13 +160,18 @@ func printVersion() {
 
 // Package main wiring note (#1.3): one shared activity feed drives both
 // the dashboard status panel and engine console lines.
-func run(portFlag int, bindFlag string, noBrowser bool) error {
+func run(portFlag int, bindFlag string, noBrowser bool, directFlag string) error {
 	cfg, cfgPath, err := config.Load()
 	if err != nil {
 		return err
 	}
 	if portFlag != 0 {
 		cfg.Port = portFlag
+	}
+	// --wifi-direct beats engine.toml (empty = config wins; Load()
+	// has already normalized typos to auto).
+	if directFlag != "" {
+		cfg.WiFiDirect = directFlag
 	}
 	if cfg.Port == 0 {
 		cfg.Port = config.DefaultPort
@@ -284,6 +301,21 @@ func run(portFlag int, bindFlag string, noBrowser bool) error {
 		deps:    &applier.deps,
 		srv:     srv,
 	}).Apply
+
+	// Direct link (feature D): WiFi Direct between engines on
+	// DIFFERENT WiFi networks, next to each engine's normal WiFi.
+	// Device-level, NOT part of the per-key mesh incarnations — the
+	// radio link exists regardless of the group key, and trust on it
+	// is enforced per request (X-ChunkDrop-Key) exactly like on the
+	// LAN. The OS bring-up backends land in the next feature steps;
+	// until one is registered the manager reports "unsupported" with
+	// the reason instead of touching the radio.
+	directMgr := direct.New(cfg.WiFiDirect != config.WiFiDirectOff, log.Printf, nil)
+	directCtx, directCancel := context.WithCancel(context.Background())
+	defer directCancel()
+	go directMgr.Run(directCtx)
+	srv.DirectStatus = directMgr.Status
+	srv.OnDirect = (&directApplier{cfgPath: cfgPath, mgr: directMgr}).Apply
 
 	// Phone→PC push (M1, PROTOCOL.md §4 upload table): RAM-only upload
 	// sessions, gated by the upload key minted via /api/upload/new.
@@ -934,6 +966,59 @@ func (a *modeApplier) save(mode string) {
 	}
 	if err := config.SaveMeshMode(a.cfgPath, latest); err != nil {
 		log.Printf("mesh mode persist failed: %v (applied live anyway — a restart will revert it)", err)
+		return
+	}
+	a.mu.Lock()
+	if a.pending == mode {
+		a.pending = ""
+	}
+	a.mu.Unlock()
+}
+
+// directSaveDelay debounces the engine.toml write behind a Direct-link
+// toggle: the manager flips instantly, the config write follows once
+// the clicking settles (same shape as the mesh-mode applier).
+const directSaveDelay = 2 * time.Second
+
+// directApplier applies the dashboard's Direct-link toggle (feature
+// D): flip the manager now, persist engine.toml's wifi_direct line
+// shortly after so the choice survives a restart.
+type directApplier struct {
+	cfgPath string
+	mgr     *direct.Manager
+
+	mu      sync.Mutex
+	pending string      // latest applied mode not yet saved to engine.toml
+	timer   *time.Timer // fires once to save the pending mode
+}
+
+// Apply flips the manager for the new mode and schedules the persist.
+// Called from the HTTP handler (POST /api/direct) — the manager state
+// is current before the response goes out, so dashboard polls see it.
+func (a *directApplier) Apply(mode string) error {
+	a.mgr.SetEnabled(mode != config.WiFiDirectOff)
+	a.mu.Lock()
+	a.pending = mode
+	if a.timer != nil {
+		a.timer.Stop()
+	}
+	a.timer = time.AfterFunc(directSaveDelay, func() { a.save(mode) })
+	a.mu.Unlock()
+	log.Printf("dashboard: direct link → %s (engine.toml updated in ~%ds)",
+		mode, int(directSaveDelay.Seconds()))
+	return nil
+}
+
+// save persists the pending mode if it is still the latest one.
+func (a *directApplier) save(mode string) {
+	a.mu.Lock()
+	latest := a.pending
+	a.mu.Unlock()
+	if latest != mode {
+		return
+	}
+	if err := config.SaveWiFiDirect(a.cfgPath, latest); err != nil {
+		log.Printf("direct link persist failed: %v (applied live anyway — a restart will revert it)", err)
 		return
 	}
 	a.mu.Lock()

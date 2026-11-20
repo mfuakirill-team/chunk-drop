@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"chunkdrop/internal/activity"
+	"chunkdrop/internal/direct"
 	"chunkdrop/internal/discovery"
 	"chunkdrop/internal/hubclient"
 	"chunkdrop/internal/logx"
@@ -89,6 +90,17 @@ type Server struct {
 	// mesh for it and persists it in engine.toml. An error refuses the
 	// switch (500). nil = the endpoint is read-only (GET still works).
 	OnMode func(mode string) error
+
+	// DirectStatus snapshots the Direct-link (feature D) manager:
+	// state/detail/enabled/supported for GET /api/direct. nil = the
+	// endpoint reports "unsupported / not wired" honestly.
+	DirectStatus func() direct.Status
+
+	// OnDirect applies a wifi_direct mode ("auto"|"off") submitted via
+	// POST /api/direct: the engine flips the manager and persists
+	// engine.toml. An error refuses the switch (500). nil = POST is
+	// unavailable (501), GET still works.
+	OnDirect func(mode string) error
 
 	// mu guards the live-swappable mesh state below: the dashboard
 	// group key can be replaced at runtime (POST /api/key), which
@@ -261,6 +273,9 @@ func (s *Server) Handler() http.Handler {
 	// who is connected, not how.
 	mux.Handle("GET /api/mode", s.localOnly(s.authStart(s.handleModeGet)))
 	mux.Handle("POST /api/mode", s.localOnly(s.authStart(s.handleModeSet)))
+	// Direct link (feature D): state + the on/off toggle.
+	mux.Handle("GET /api/direct", s.localOnly(s.authStart(s.handleDirectGet)))
+	mux.Handle("POST /api/direct", s.localOnly(s.authStart(s.handleDirectSet)))
 	mux.HandleFunc("GET /api/sync/state", s.authStart(s.handleSyncState))
 	mux.HandleFunc("POST /api/sync/start", s.authStart(s.handleSyncStart))
 

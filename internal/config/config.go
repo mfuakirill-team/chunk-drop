@@ -125,7 +125,38 @@ type Config struct {
 	// ws:// scheme, port 443 dropped (80 implied). Only useful when
 	// the ws endpoint lives on a nonstandard port or path.
 	HubWSURL string `toml:"hub_ws_url"`
+
+	// WiFiDirect enables the "Direct link" feature (feature D): a
+	// WiFi Direct P2P radio link between engines that are on
+	// DIFFERENT WiFi networks, while each engine KEEPS its normal
+	// WiFi connection. Engine↔engine only (no browser/phone story).
+	//
+	//   - "auto"  — default: on. The engine probes the OS/driver; a
+	//     host that cannot run the P2P interface concurrently with
+	//     its station connection reports unsupported and the radio
+	//     is never touched — the normal WiFi can never be broken.
+	//   - "off"   — the feature is disabled: nothing touches the
+	//     radio; mesh behavior is identical to pre-D builds.
+	//
+	// Unknown/empty → auto. Switchable live via POST /api/direct
+	// (persisted here by the dashboard's toggle).
+	WiFiDirect string `toml:"wifi_direct"`
 }
+
+// WiFiDirect mode vocabulary (WiFiDirect above; validated at load
+// and at the /api/direct endpoint).
+const (
+	WiFiDirectAuto = "auto"
+	WiFiDirectOff  = "off"
+)
+
+var DirectModes = map[string]bool{
+	WiFiDirectAuto: true,
+	WiFiDirectOff:  true,
+}
+
+// ValidDirectMode reports whether s is an accepted wifi_direct value.
+func ValidDirectMode(s string) bool { return DirectModes[s] }
 
 // Hub channel vocabulary (HubChannel above; validated at load).
 var HubChannels = map[string]bool{
@@ -159,6 +190,7 @@ func Default() Config {
 		StunURL:        DefaultStunURL,
 		MeshMode:       MeshModeAuto,
 		HubChannel:     HubChannelAuto,
+		WiFiDirect:     WiFiDirectAuto,
 	}
 }
 
@@ -211,6 +243,10 @@ func Load() (Config, string, error) {
 	// Hub channel: empty (old config files) or a typo → auto.
 	if !ValidHubChannel(cfg.HubChannel) {
 		cfg.HubChannel = HubChannelAuto
+	}
+	// wifi_direct: empty (old config files) or a typo → auto (on).
+	if !ValidDirectMode(cfg.WiFiDirect) {
+		cfg.WiFiDirect = WiFiDirectAuto
 	}
 	// Env fallback (Docker): a key in the environment beats "no key yet".
 	if cfg.GroupKey == "" || strings.Contains(cfg.GroupKey, "<paste") {
@@ -317,6 +353,16 @@ func SaveMeshMode(path, mode string) error {
 	return saveTOMLLine(path, "mesh_mode", `"`+mode+`"`)
 }
 
+// SaveWiFiDirect rewrites the wifi_direct line in the engine.toml at
+// path (feature D): the dashboard's Direct-link toggle persists here
+// so the choice survives a restart. Same file rules as SaveGroupKey.
+func SaveWiFiDirect(path, mode string) error {
+	if !ValidDirectMode(mode) {
+		return fmt.Errorf("refusing to save unknown wifi_direct mode %q", mode)
+	}
+	return saveTOMLLine(path, "wifi_direct", `"`+mode+`"`)
+}
+
 // saveTOMLLine rewrites `key = <value>` in the TOML file at path,
 // preserving everything else (comments, field order). Missing key line
 // → appended at the end; missing file → a fresh Default() template
@@ -329,8 +375,9 @@ func saveTOMLLine(path, key, value string) error {
 		}
 		tmpl := Default()
 		if m, ok := map[string]*string{
-			"group_key": &tmpl.GroupKey,
-			"mesh_mode": &tmpl.MeshMode,
+			"group_key":   &tmpl.GroupKey,
+			"mesh_mode":   &tmpl.MeshMode,
+			"wifi_direct": &tmpl.WiFiDirect,
 		}[key]; ok {
 			*m = strings.Trim(value, `"`)
 		}

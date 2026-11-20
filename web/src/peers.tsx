@@ -31,6 +31,15 @@ interface ModeResp {
   modes: string[];
 }
 
+interface DirectResp {
+  state: string; // off | unsupported | searching | group-owner | client | up
+  detail?: string;
+  mode: string; // auto | off
+  enabled: boolean;
+  supported: boolean;
+  modes: string[];
+}
+
 interface ActivityEvent {
   time: string;
   kind: string; // up | down | info | error
@@ -165,6 +174,89 @@ export function ModeCard() {
           : mode === "internet"
             ? "Via the hub only — LAN skipped"
             : "LAN + internet"}
+      </p>
+    </div>
+  );
+}
+
+// Direct link card (feature D): WiFi Direct between engines on
+// different WiFi networks, next to each engine's normal WiFi. One
+// toggle — auto (on) or off — plus the live state line. The toggle is
+// engine-wide state like the mesh mode above.
+export function DirectCard() {
+  const [st, setSt] = useState<DirectResp | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      const resp = await fetchJson<DirectResp>("/api/direct");
+      if (resp && alive && !busy) setSt(resp);
+    };
+    void load();
+    const t = setInterval(load, 3000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const pick = async (m: string) => {
+    if (!st || m === st.mode || busy) return;
+    setBusy(true);
+    // Optimistic on the mode; the state line follows the poll (the
+    // manager may take a moment to re-probe).
+    setSt({ ...st, mode: m, enabled: m === "auto" });
+    await postJson("/api/direct", { mode: m });
+    setBusy(false);
+  };
+
+  const stateLine =
+    st == null
+      ? "…"
+      : st.state === "off"
+        ? "Off — WiFi/hub mesh unaffected"
+        : st.state === "unsupported"
+          ? st.detail || "Not supported on this host"
+          : st.state === "up"
+            ? "Connected over the direct link"
+            : st.state === "group-owner"
+              ? "Advertising (waiting for the other engine)…"
+              : st.state === "client"
+                ? "Joining the other engine…"
+                : st.state === "searching"
+                  ? "Searching for engines nearby…"
+                  : st.state;
+
+  return (
+    <div class="card">
+      <h3>Direct link</h3>
+      <div class="seg" role="group" aria-label="Direct link">
+        <button
+          class={st?.mode === "auto" ? "on" : ""}
+          aria-pressed={st?.mode === "auto"}
+          disabled={busy}
+          onClick={() => void pick("auto")}
+        >
+          On
+        </button>
+        <button
+          class={st?.mode === "off" ? "on" : ""}
+          aria-pressed={st?.mode === "off"}
+          disabled={busy}
+          onClick={() => void pick("off")}
+        >
+          Off
+        </button>
+      </div>
+      <p class="muted">
+        {stateLine}
+        {st != null && !st.supported && st.state !== "off" ? " (toggle still available — hardware may change)" : ""}
+      </p>
+      <p class="muted">
+        Engine-to-engine only: moves files between PCs on different Wi-Fi
+        networks while each keeps its own internet. Phones/mac stay on the
+        normal mesh.
       </p>
     </div>
   );
