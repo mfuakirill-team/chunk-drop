@@ -1005,8 +1005,11 @@ type directApplier struct {
 }
 
 // Apply flips the manager for the new mode and schedules the persist.
-// Called from the HTTP handler (POST /api/direct) — the manager state
-// is current before the response goes out, so dashboard polls see it.
+// Called from the HTTP handler (POST /api/direct) — the toggle itself
+// applies before the response goes out (enabled is current; the link
+// state transitions follow within a tick via the Run loop, since the
+// enabling probe must never run inside the handler). Dashboard polls
+// then see the transitions.
 func (a *directApplier) Apply(mode string) error {
 	a.mgr.SetEnabled(mode != config.WiFiDirectOff)
 	a.mu.Lock()

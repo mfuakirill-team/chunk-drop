@@ -168,7 +168,19 @@ func (b *linuxBackend) Link(ctx context.Context, self Self, onState func(string,
 	conn.Signal(ch)
 	defer func() {
 		conn.RemoveSignal(ch)
-		b.Down() // idempotent: disconnect group + stop find
+		// Also drop the bus match rule — every Link session adds one,
+		// and restarts would otherwise accumulate them daemon-side.
+		_ = conn.RemoveMatchSignal(
+			dbus.WithMatchObjectPath(ifPath),
+			dbus.WithMatchInterface(ifIface),
+		)
+		// Tear down with the LOCAL handles, not b.conn: an external
+		// Down (stopLink) may have run and nil'd them mid-flight while
+		// this loop still sent one more Find — the local teardown is
+		// what guarantees the radio is quiet when Link returns.
+		_ = ifc.Call(ifIface+".Disconnect", 0).Err
+		_ = ifc.Call(ifIface+".StopFind", 0).Err
+		b.Down() // idempotent: also clears the backend's stored handles
 	}()
 
 	if err := ifc.Call(ifIface+".Find", 0, map[string]dbus.Variant{}).Err; err != nil {
@@ -186,6 +198,9 @@ func (b *linuxBackend) Link(ctx context.Context, self Self, onState func(string,
 		case <-ctx.Done():
 			return nil
 		case <-scan.C:
+			if ctx.Err() != nil {
+				return nil // canceled during teardown — no more radio work
+			}
 			// Re-round discovery: stop + start Find so peers that
 			// became group owners in the meantime are re-seen.
 			_ = ifc.Call(ifIface+".StopFind", 0).Err
@@ -200,6 +215,9 @@ func (b *linuxBackend) Link(ctx context.Context, self Self, onState func(string,
 		case sig, ok := <-ch:
 			if !ok {
 				return fmt.Errorf("P2P signal channel closed (bus disconnect)")
+			}
+			if ctx.Err() != nil {
+				return nil // canceled during teardown — no more radio work
 			}
 			if sig.Path != ifPath {
 				continue
@@ -216,7 +234,7 @@ func (b *linuxBackend) Link(ctx context.Context, self Self, onState func(string,
 				attempted[peerPath] = time.Now()
 				b.arbitrate(ctx, conn, ifc, peerPath, self, onState)
 			case strings.HasSuffix(sig.Name, ".GroupStarted"):
-				b.groupStarted(conn, sig, onState, onIface)
+				b.groupStarted(ctx, conn, sig, onState, onIface)
 			case strings.HasSuffix(sig.Name, ".GroupFinished"):
 				// Our client left (we were GO) or our group owner
 				// dropped us: back to searching, resume discovery.
@@ -275,10 +293,11 @@ func (b *linuxBackend) arbitrate(ctx context.Context, conn *dbus.Conn, ifc dbus.
 
 // join attempts to join the peer's existing group (PBC push button,
 // join: true = associate to an already-operating group). The result
-// arrives asynchronously as GroupStarted (role "client").
+// arrives asynchronously as GroupStarted (role "client"). ctx bounds
+// the Connect round trip so a wedged bus cannot stall the signal loop.
 func (b *linuxBackend) join(ctx context.Context, ifc dbus.BusObject, peerPath dbus.ObjectPath, onState func(string, string), what string) {
 	onState(StateSearching, what+"…")
-	err := ifc.Call(ifIface+".Connect", 0, map[string]dbus.Variant{
+	err := ifc.CallWithContext(ctx, ifIface+".Connect", 0, map[string]dbus.Variant{
 		"peer":       dbus.MakeVariant(peerPath),
 		"persistent": dbus.MakeVariant(false),
 		"method":     dbus.MakeVariant("pbc"),
@@ -292,7 +311,8 @@ func (b *linuxBackend) join(ctx context.Context, ifc dbus.BusObject, peerPath db
 // groupStarted handles a formed P2P group: report the role state and
 // bring the group interface onto the mesh (up + IPv4). role is "GO"
 // or "client"; dict["group"] is the group interface's object path.
-func (b *linuxBackend) groupStarted(conn *dbus.Conn, sig *dbus.Signal, onState func(string, string), onIface func(string)) {
+// ctx bounds the address bring-up (DHCP especially).
+func (b *linuxBackend) groupStarted(ctx context.Context, conn *dbus.Conn, sig *dbus.Signal, onState func(string, string), onIface func(string)) {
 	if len(sig.Body) == 0 {
 		return
 	}
@@ -318,7 +338,7 @@ func (b *linuxBackend) groupStarted(conn *dbus.Conn, sig *dbus.Signal, onState f
 		return
 	}
 
-	if detail := bringUpIP(ifname, role != "GO"); detail != "" {
+	if detail := bringUpIP(ctx, ifname, role != "GO"); detail != "" {
 		// The radio link IS up; the mesh cannot use it yet — keep the
 		// state honest with the actionable reason.
 		onState(state, roleDetail+", but "+detail)
@@ -332,17 +352,20 @@ func (b *linuxBackend) groupStarted(conn *dbus.Conn, sig *dbus.Signal, onState f
 // joined a peer's group: try DHCP first (a Windows group owner runs
 // its own server), else fall back to IPv4 link-local. Group owners
 // (Linux ones) get IPv4LL directly — both sides converge on the same
-// scheme without a negotiation.
-func bringUpIP(ifname string, joiner bool) string {
+// scheme without a negotiation. ctx bounds the DHCP attempt so a
+// silent network cannot stall the signal loop.
+func bringUpIP(ctx context.Context, ifname string, joiner bool) string {
 	if hasV4(ifname) {
 		return "" // already addressed (e.g. by the group setup itself)
 	}
 	if joiner {
+		dctx, cancel := context.WithTimeout(ctx, dhcpTimeout)
+		defer cancel()
 		for _, tool := range []string{"dhcpcd", "dhclient"} {
 			if _, err := exec.LookPath(tool); err != nil {
 				continue
 			}
-			cmd := exec.Command(tool, ifname)
+			cmd := exec.CommandContext(dctx, tool, ifname)
 			if tool == "dhclient" {
 				cmd.Args = append([]string{tool, "-1", "-timeout", "8"}, cmd.Args[1:]...)
 			}
@@ -358,9 +381,16 @@ func bringUpIP(ifname string, joiner bool) string {
 		return fmt.Sprintf("could not bring up %s: %v — needs CAP_NET_ADMIN (setcap 'cap_net_admin=ep' on the engine binary or run as root)", ifname, err)
 	}
 	add := exec.Command("ip", "addr", "add", addr+"/16", "dev", ifname)
-	if err := add.Run(); err != nil {
+	out, err := add.CombinedOutput()
+	if err != nil {
 		if hasV4(ifname) {
 			return "" // raced with something that already addressed it
+		}
+		if strings.Contains(string(out), "File exists") {
+			// RFC3927 address conflict: the peer picked the same one.
+			// Not a privilege problem — the retry picks a fresh random
+			// address.
+			return fmt.Sprintf("IPv4LL address conflict on %s (%s in use) — a fresh address is picked on retry", ifname, addr)
 		}
 		return fmt.Sprintf("could not assign %s to %s: %v — needs CAP_NET_ADMIN (setcap 'cap_net_admin=ep' on the engine binary or run as root)", addr, ifname, err)
 	}

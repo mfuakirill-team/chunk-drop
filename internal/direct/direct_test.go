@@ -189,6 +189,13 @@ func TestLinkErrorRetry(t *testing.T) {
 
 	waitDetail(t, m, "link error: D-Bus connection refused", 2*time.Second)
 
+	// The manager always runs Down after a Link exit (here: a
+	// spontaneous one) — the radio/child-process release is not left
+	// to the backend's own hygiene.
+	if _, _, down := b.runs(); down == 0 {
+		t.Error("Down never ran after the failed link attempt")
+	}
+
 	// After the backoff the manager retries; the second attempt fails
 	// the same way (fake returns the error every time) — the runs
 	// count proves the retry loop, the state stays honest.
@@ -229,9 +236,6 @@ func TestSetBackend(t *testing.T) {
 	fresh := &fakeBackend{ok: true}
 	m.SetBackend(fresh)
 	waitState(t, m, StateSearching, 2*time.Second)
-	if dead.lastLinkCtxErr.Load() == false && false {
-		t.Log("unreachable")
-	}
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		_, _, down := dead.runs()

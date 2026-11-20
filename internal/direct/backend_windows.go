@@ -109,12 +109,16 @@ func (b *winBackend) Probe(ctx context.Context) (bool, string) {
 
 // probeExit isolates the probe command (kept separate to stay cheap to
 // read): 0 = ok, 2 = no WinRT types, 3 = no Wi-Fi adapter, 1 = other.
+// Order matters: the adapter check runs FIRST and the WinRT type load
+// is wrapped in try/catch — a statement-level failure inside -Command
+// does not stop the next statement, so an unwrapped type-load error
+// would let the script fall through to a misleading exit code.
 func probeExit(ctx context.Context) int {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "powershell",
 		"-NoProfile", "-NonInteractive",
-		"-Command", `[void][Windows.Devices.WiFiDirect.WiFiDirectAdvertisementPublisher]; $a = Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.MediaType -like '*802.11*' }; if (-not $a) { exit 3 }; exit 0`)
+		"-Command", `$a = Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.MediaType -like '*802.11*' }; if (-not $a) { exit 3 }; try { [void][Windows.Devices.WiFiDirect.WiFiDirectAdvertisementPublisher] } catch { exit 2 }; exit 0`)
 	if err := cmd.Run(); err != nil {
 		var ee *exec.ExitError
 		if ok := asExitError(err, &ee); ok {
@@ -134,9 +138,11 @@ func asExitError(err error, target **exec.ExitError) bool {
 }
 
 func (b *winBackend) Link(ctx context.Context, self Self, onState func(string, string), onIface func(string)) error {
-	// Single-flight (mirrors the Linux backend).
+	// Single-flight: b.cmd is non-nil exactly while a Link is live —
+	// every exit path (Down from stopLink, Down from the manager's
+	// post-error safety net) nils it.
 	b.mu.Lock()
-	if b.cmd != nil && b.cmd.Process != nil && b.cmd.ProcessState == nil {
+	if b.cmd != nil {
 		b.mu.Unlock()
 		return fmt.Errorf("link already in progress")
 	}
@@ -164,12 +170,19 @@ func (b *winBackend) Link(ctx context.Context, self Self, onState func(string, s
 	if err != nil {
 		return fmt.Errorf("publisher pipe: %w", err)
 	}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start publisher: %w (PowerShell execution policy?)", err)
-	}
+	// Register the process BEFORE starting it: Down (stop or the
+	// post-exit safety net) must never miss it, whatever the timing.
 	b.mu.Lock()
 	b.cmd = cmd
 	b.mu.Unlock()
+	if err := cmd.Start(); err != nil {
+		b.mu.Lock()
+		if b.cmd == cmd {
+			b.cmd = nil
+		}
+		b.mu.Unlock()
+		return fmt.Errorf("start publisher: %w (PowerShell execution policy?)", err)
+	}
 
 	lines := make(chan string, 8)
 	go func() {
@@ -285,18 +298,20 @@ func stderrTail(buf *bytes.Buffer) string {
 
 // Down stops the advertisement by killing the publisher process (the
 // WinRT publisher dies with its process — nothing persists in the
-// radio). Idempotent.
+// radio) and removes the temp script. Idempotent.
 func (b *winBackend) Down() error {
 	b.mu.Lock()
 	cmd, script := b.cmd, b.scriptPath
 	b.cmd = nil
 	b.mu.Unlock()
-	if cmd != nil && cmd.Process != nil && cmd.ProcessState == nil {
+	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
 	}
+	if script != "" {
+		_ = os.Remove(script)
+	}
 	// The publisher may also have been killed via CommandContext —
 	// either way the advertisement stops with the process.
-	_ = script
 	return nil
 }

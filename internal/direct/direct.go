@@ -181,7 +181,9 @@ type Backend interface {
 	// failed link attempt (the manager retries with a backoff).
 	Link(ctx context.Context, self Self, onState func(state, detail string), onIface func(iface string)) error
 	// Down tears down whatever Link left holding the radio (group,
-	// publisher). Must be idempotent and safe with nothing held.
+	// publisher, child process). The manager calls it after stop AND
+	// after a spontaneous Link exit, before the retry backoff. Must
+	// be idempotent and safe with nothing held.
 	Down() error
 }
 
@@ -222,7 +224,6 @@ type Manager struct {
 
 	// link lifecycle: at most one Link goroutine at a time.
 	parentCtx   context.Context
-	linkCtx     context.Context
 	linkCancel  context.CancelFunc
 	linkGen     int
 	linkRunning bool
@@ -291,6 +292,12 @@ func (m *Manager) SetEnabled(on bool) {
 		// Re-enabling is a user decision, not a retry: ignore any
 		// failed-attempt backoff and start the link immediately.
 		m.linkStop = time.Time{}
+		// Reconcile on the Run loop, NOT here: enabling may need a
+		// probe first, and probing can cost a process spawn (Windows
+		// PowerShell) that must never stall the HTTP handler.
+		m.mu.Unlock()
+		m.notifyKick()
+		return
 	}
 	m.mu.Unlock()
 	m.maintain()
@@ -444,7 +451,7 @@ func (m *Manager) startLink(b Backend) {
 	}
 	m.linkStop = time.Time{}
 	ctx, cancel := context.WithCancel(parent)
-	m.linkCtx, m.linkCancel, m.linkRunning = ctx, cancel, true
+	m.linkCancel, m.linkRunning = cancel, true
 	self := m.self
 	gen := m.linkGen + 1
 	m.linkGen = gen
@@ -480,8 +487,13 @@ func (m *Manager) startLink(b Backend) {
 			}
 		}()
 		err := b.Link(ctx, self, m.onLinkState, m.onIface)
+		// Always release what Link left holding the radio or the
+		// process table (idempotent; covers every exit reason,
+		// including races with stopLink's own Down). linkRunning is
+		// still true here, so no new link can race this teardown.
+		b.Down()
 		if ctx.Err() != nil {
-			return // stopped by policy — clean shutdown
+			return // stopped by policy — nothing more to report
 		}
 		if err != nil {
 			m.onLinkState(StateSearching, "link error: "+err.Error())
