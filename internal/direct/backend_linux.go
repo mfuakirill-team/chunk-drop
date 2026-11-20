@@ -150,9 +150,25 @@ func (b *linuxBackend) Link(ctx context.Context, self Self, onState func(string,
 
 	// Advertise the arbitration marker as our P2P device name so the
 	// peer can recognize us and reach the same GO/client conclusion.
-	// Needs the netdev group (property Set is polkit-gated).
-	if err := ifc.SetProperty(p2pIface+".DeviceName", self.Marker(true)); err != nil {
-		return fmt.Errorf("set P2P device name: %w — add the engine user to the netdev group", err)
+	// The name is the "DeviceName" KEY of the P2PDeviceConfig dict
+	// property (a{sv}, read-write on Interface.P2PDevice) — there is
+	// no device-name property of its own in wpa_supplicant's D-Bus
+	// API. Needs the netdev group (property Set is polkit-gated).
+	const cfgProp = p2pIface + ".P2PDeviceConfig"
+	cfgv, err := ifc.GetProperty(cfgProp)
+	if err != nil {
+		return fmt.Errorf("read P2P device config: %w (wpa_supplicant built without P2P support?)", err)
+	}
+	var p2pCfg map[string]dbus.Variant
+	if err := cfgv.Store(&p2pCfg); err != nil {
+		return fmt.Errorf("read P2P device config: %w", err)
+	}
+	if p2pCfg == nil {
+		p2pCfg = map[string]dbus.Variant{}
+	}
+	p2pCfg["DeviceName"] = dbus.MakeVariant(self.Marker(true))
+	if err := ifc.SetProperty(cfgProp, p2pCfg); err != nil {
+		return fmt.Errorf("set P2P device name: %w (netdev group missing? wpa_supplicant without P2P support?)", err)
 	}
 
 	// Signal subscription: everything the P2P machinery tells us
