@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 
+	"chunkdrop/internal/logx"
 	"chunkdrop/internal/transfer"
 
 	"github.com/BurntSushi/toml"
@@ -55,6 +56,11 @@ type Config struct {
 
 	// Port the HTTP server binds to (default 8090).
 	Port int `toml:"port"`
+
+	// LogLevel is the persisted verbosity: debug|info|warn|error
+	// (default "info"). The dashboard/GUI debug checkbox writes it;
+	// CLI --debug / --log-level override it for the current run.
+	LogLevel string `toml:"log_level"`
 
 	// BindIP forces the LAN address to advertise in QR links. Empty = auto.
 	BindIP string `toml:"bind_ip"`
@@ -184,6 +190,7 @@ func ValidMeshMode(s string) bool { return MeshModes[s] }
 func Default() Config {
 	return Config{
 		Port:           DefaultPort,
+		LogLevel:       "info",
 		MaxUploadBytes: 100 << 30,
 		ReceiveDir:     "",
 		HubURL:         DefaultHubURL,
@@ -235,6 +242,12 @@ func Load() (Config, string, error) {
 	}
 	if cfg.MaxUploadBytes == 0 {
 		cfg.MaxUploadBytes = 100 << 30
+	}
+	// Log level: empty (old config files) or a typo → info.
+	if lvl, err := logx.ParseLevel(cfg.LogLevel); err == nil {
+		cfg.LogLevel = lvl.String()
+	} else {
+		cfg.LogLevel = "info"
 	}
 	// Mesh mode: empty (old config files) or a typo → auto.
 	if !ValidMeshMode(cfg.MeshMode) {
@@ -363,6 +376,18 @@ func SaveWiFiDirect(path, mode string) error {
 	return saveTOMLLine(path, "wifi_direct", `"`+mode+`"`)
 }
 
+// SaveLogLevel rewrites the log_level line in the engine.toml at path
+// (the desktop window's Debug checkbox): the choice survives restarts;
+// CLI --debug/--log-level still override it for a single run. Same
+// file rules as SaveGroupKey.
+func SaveLogLevel(path, level string) error {
+	lvl, err := logx.ParseLevel(level)
+	if err != nil {
+		return fmt.Errorf("refusing to save %v", err)
+	}
+	return saveTOMLLine(path, "log_level", `"`+lvl.String()+`"`)
+}
+
 // saveTOMLLine rewrites `key = <value>` in the TOML file at path,
 // preserving everything else (comments, field order). Missing key line
 // → appended at the end; missing file → a fresh Default() template
@@ -378,6 +403,7 @@ func saveTOMLLine(path, key, value string) error {
 			"group_key":   &tmpl.GroupKey,
 			"mesh_mode":   &tmpl.MeshMode,
 			"wifi_direct": &tmpl.WiFiDirect,
+			"log_level":   &tmpl.LogLevel,
 		}[key]; ok {
 			*m = strings.Trim(value, `"`)
 		}

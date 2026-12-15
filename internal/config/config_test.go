@@ -126,3 +126,71 @@ func TestSaveGroupKeyRejectsInvalid(t *testing.T) {
 		t.Errorf("file created for invalid key: %v", err)
 	}
 }
+
+func TestLogLevelDefaultAndNormalize(t *testing.T) {
+	if d := Default(); d.LogLevel != "info" {
+		t.Errorf("Default().LogLevel = %q, want info", d.LogLevel)
+	}
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("APPDATA", dir)
+	path := filepath.Join(dir, ".config", "chunkdrop", "engine.toml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("log_level = \"bogus\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LogLevel != "info" {
+		t.Errorf("typo log_level normalized to %q, want info", cfg.LogLevel)
+	}
+	if err := os.WriteFile(path, []byte("log_level = \"debug\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LogLevel != "debug" {
+		t.Errorf("log_level = %q, want debug", cfg.LogLevel)
+	}
+}
+
+func TestSaveLogLevelPreservesRest(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "engine.toml")
+	src := "# comment\nport = 8090\nlog_level = \"info\"\ngroup_key = \"abc\"\n"
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveLogLevel(path, "debug"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	s := string(b)
+	if !strings.Contains(s, `log_level = "debug"`) {
+		t.Errorf("log_level not updated:\n%s", s)
+	}
+	if strings.Contains(s, `log_level = "info"`) || !strings.Contains(s, "# comment") || !strings.Contains(s, `port = 8090`) || !strings.Contains(s, `group_key = "abc"`) {
+		t.Errorf("other content damaged:\n%s", s)
+	}
+	if n := strings.Count(s, "log_level"); n != 1 {
+		t.Errorf("log_level appears %d times, want 1:\n%s", n, s)
+	}
+	if err := SaveLogLevel(path, "loud"); err == nil {
+		t.Error("invalid level accepted")
+	}
+	// Missing file gets a fresh template with the chosen level.
+	fresh := filepath.Join(dir, "sub", "engine.toml")
+	if err := SaveLogLevel(fresh, "warn"); err != nil {
+		t.Fatal(err)
+	}
+	fb, _ := os.ReadFile(fresh)
+	if !strings.Contains(string(fb), `log_level = "warn"`) {
+		t.Errorf("fresh template missing log_level:\n%s", fb)
+	}
+}

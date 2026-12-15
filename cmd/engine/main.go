@@ -68,6 +68,19 @@ func main() {
 		}
 	}
 
+	// Sinks: ring buffer from process start (the desktop window reads
+	// it) and the always-on rotating engine.log next to engine.toml in
+	// every mode. stderr output stays exactly as before.
+	logx.EnableRing(500)
+	logx.CaptureStandardLog()
+	if cfgPath, perr := config.ConfigPath(); perr == nil {
+		logPath := filepath.Join(filepath.Dir(cfgPath), "engine.log")
+		if oerr := logx.OpenFile(logPath, 1<<20, 2); oerr != nil {
+			log.Printf("log file unavailable (%s): %v", logPath, oerr)
+		}
+		defer logx.CloseFile()
+	}
+
 	fs := flag.NewFlagSet("engine", flag.ExitOnError)
 	fs.Usage = usage // --help / -h / a bad flag all print the same help
 	port := fs.Int("port", 0, "port to bind (default from config, 8090)")
@@ -91,6 +104,7 @@ func main() {
 	}
 	// --debug is shorthand for --log-level debug; both filter everything
 	// through internal/logx (docs/USAGE.md §3).
+	levelOverride := ""
 	if *debug {
 		*logLevel = "debug"
 	}
@@ -99,6 +113,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
+		levelOverride = lvl.String()
 		logx.SetLevel(lvl)
 	}
 	// --wifi-direct overrides engine.toml (same vocabulary).
@@ -108,7 +123,7 @@ func main() {
 		}
 	}
 
-	if err := run(*port, *bind, *noBrowser, *wifiDirect); err != nil {
+	if err := run(*port, *bind, *noBrowser, *wifiDirect, levelOverride); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -160,10 +175,20 @@ func printVersion() {
 
 // Package main wiring note (#1.3): one shared activity feed drives both
 // the dashboard status panel and engine console lines.
-func run(portFlag int, bindFlag string, noBrowser bool, directFlag string) error {
+func run(portFlag int, bindFlag string, noBrowser bool, directFlag, levelOverride string) error {
 	cfg, cfgPath, err := config.Load()
 	if err != nil {
 		return err
+	}
+	// Level precedence: CLI --debug/--log-level (for this run) beats
+	// the persisted log_level in engine.toml (toggled by the desktop
+	// window's Debug checkbox).
+	if levelOverride != "" {
+		if lvl, lerr := logx.ParseLevel(levelOverride); lerr == nil {
+			logx.SetLevel(lvl)
+		}
+	} else if lvl, lerr := logx.ParseLevel(cfg.LogLevel); lerr == nil {
+		logx.SetLevel(lvl)
 	}
 	if portFlag != 0 {
 		cfg.Port = portFlag
@@ -397,18 +422,18 @@ func run(portFlag int, bindFlag string, noBrowser bool, directFlag string) error
 	errCh := make(chan error, 1)
 	go func() { errCh <- httpSrv.Serve(ln) }()
 
-	fmt.Println()
-	fmt.Printf("  ChunkDrop engine ready\n")
-	fmt.Printf("  dashboard:  %s\n", url)
-	fmt.Printf("  receive:    %s/r/#k=<session-key>\n", strings.TrimSuffix(url, "/"))
-	fmt.Printf("  upload:     %s/u/#k=<upload-key>  (make the link in the dashboard)\n", strings.TrimSuffix(url, "/"))
+	logx.Echo("")
+	logx.Echo("  ChunkDrop engine ready")
+	logx.Echo("  dashboard:  %s", url)
+	logx.Echo("  receive:    %s/r/#k=<session-key>", strings.TrimSuffix(url, "/"))
+	logx.Echo("  upload:     %s/u/#k=<upload-key>  (make the link in the dashboard)", strings.TrimSuffix(url, "/"))
 	if srv.Sync != nil {
-		fmt.Printf("  sync dir:   %s\n", srv.Sync.Dir)
+		logx.Echo("  sync dir:   %s", srv.Sync.Dir)
 	}
 	if len(candidates) > 1 {
-		fmt.Printf("  (%d LAN interfaces seen — use --bind to pin one)\n", len(candidates))
+		logx.Echo("  (%d LAN interfaces seen — use --bind to pin one)", len(candidates))
 	}
-	fmt.Println()
+	logx.Echo("")
 
 	// #4: open the dashboard in the default browser when we run in a
 	// desktop session; headless (SSH/service/container) just prints.
@@ -427,7 +452,7 @@ func run(portFlag int, bindFlag string, noBrowser bool, directFlag string) error
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	select {
 	case s := <-sig:
-		fmt.Printf("\nengine: %v — shutting down\n", s)
+		logx.Echo("engine: %v — shutting down", s)
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return err
