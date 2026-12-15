@@ -33,6 +33,7 @@ import (
 	"chunkdrop/internal/direct"
 	"chunkdrop/internal/discovery"
 	"chunkdrop/internal/diskspace"
+	"chunkdrop/internal/gui"
 	"chunkdrop/internal/hubclient"
 	"chunkdrop/internal/lanip"
 	"chunkdrop/internal/logx"
@@ -89,6 +90,8 @@ func main() {
 	debug := fs.Bool("debug", false, "debug mode — verbose logging of every step and error")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	noBrowser := fs.Bool("no-browser", false, "do not open the dashboard in a browser on start")
+	guiFlag := fs.Bool("gui", false, "show the desktop control window + tray (requires a desktop session)")
+	noGUI := fs.Bool("no-gui", false, "disable the tray icon and control window (headless behavior)")
 	wifiDirect := fs.String("wifi-direct", "", "Direct link (WiFi Direct) mode: auto|off (default: from config, auto = on)")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		log.Fatal(err)
@@ -123,7 +126,36 @@ func main() {
 		}
 	}
 
-	if err := run(*port, *bind, *noBrowser, *wifiDirect, levelOverride); err != nil {
+	// Desktop surface mode (tray / control window): double-click and
+	// terminal launches differ only by IsTerminal(); with no desktop
+	// session (or --no-gui) the engine keeps its headless behavior.
+	mode, modeErr := gui.ResolveMode(*guiFlag, *noGUI)
+	if modeErr != nil {
+		log.Fatal(modeErr)
+	}
+	terminal := gui.IsTerminal()
+	gui.EarlyInit(mode, terminal)
+	var inst *gui.Instance
+	if mode != gui.ModeHeadless {
+		var aerr error
+		inst, aerr = gui.Acquire()
+		if errors.Is(aerr, gui.ErrAlreadyRunning) {
+			// The existing instance was asked to show its window; exit
+			// quietly without starting a second engine.
+			return
+		}
+		if aerr != nil {
+			if *guiFlag {
+				log.Fatal(aerr)
+			}
+			log.Printf("desktop surface unavailable (%v) — continuing headless", aerr)
+			mode = gui.ModeHeadless
+		} else {
+			defer inst.Close()
+		}
+	}
+
+	if err := run(*port, *bind, *noBrowser, *wifiDirect, levelOverride, mode, terminal, inst); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -150,6 +182,12 @@ Options:
                         default route wins — pin it if a VPN or virtual
                         adapter is picked instead of your real LAN IP)
   --no-browser          do not open the dashboard in a browser on start
+  --gui                 open the desktop control window and tray icon
+                        (a desktop session is required; errors without one)
+  --no-gui              disable the tray icon and control window (headless)
+                        (default: tray on terminal start, tray + control
+                        window on a desktop double-click, headless over SSH
+                        or without a display/session bus)
   --wifi-direct auto|off  Direct link (WiFi Direct) on/off
                         (default: from config, auto = on; on hosts whose
                         Wi-Fi driver cannot run Direct next to the normal
@@ -175,7 +213,7 @@ func printVersion() {
 
 // Package main wiring note (#1.3): one shared activity feed drives both
 // the dashboard status panel and engine console lines.
-func run(portFlag int, bindFlag string, noBrowser bool, directFlag, levelOverride string) error {
+func run(portFlag int, bindFlag string, noBrowser bool, directFlag, levelOverride string, mode gui.Mode, terminal bool, inst *gui.Instance) error {
 	cfg, cfgPath, err := config.Load()
 	if err != nil {
 		return err
@@ -435,10 +473,67 @@ func run(portFlag int, bindFlag string, noBrowser bool, directFlag, levelOverrid
 	}
 	logx.Echo("")
 
+	// Desktop surface (tray icon + control window). The window is the
+	// engine control surface only — the transfer dashboard stays in
+	// the browser. Start failure degrades to the historical headless
+	// behavior (browser opens as before).
+	quitCh := make(chan struct{})
+	var quitOnce sync.Once
+	var app *gui.App
+	if mode != gui.ModeHeadless {
+		linkState := func() (string, string) {
+			st := directMgr.Status()
+			return st.State, st.Detail
+		}
+		opts := gui.Options{
+			Version:      "chunkdrop engine M1",
+			DashboardURL: url,
+			ConfigPath:   cfgPath,
+			LogFile:      filepath.Join(filepath.Dir(cfgPath), "engine.log"),
+			Terminal:     terminal,
+			ShowWindow:   mode == gui.ModeTrayWindow,
+			GetDebug:     func() bool { return logx.Current() == logx.LevelDebug },
+			SetDebug: func(on bool) error {
+				lvl := logx.LevelInfo
+				if on {
+					lvl = logx.LevelDebug
+				}
+				logx.SetLevel(lvl)
+				if serr := config.SaveLogLevel(cfgPath, lvl.String()); serr != nil {
+					return fmt.Errorf("live, but saving engine.toml failed: %w", serr)
+				}
+				return nil
+			},
+			LinkStatus: linkState,
+			OnQuit: func() {
+				quitOnce.Do(func() { close(quitCh) })
+			},
+		}
+		if srv.Sync != nil {
+			opts.SyncDir = srv.Sync.Dir
+		}
+		gapp, gerr := gui.Start(opts)
+		if gerr != nil {
+			log.Printf("desktop surface unavailable (%v) — continuing without tray/window", gerr)
+		} else {
+			app = gapp
+			if inst != nil {
+				inst.SetShow(app.Show)
+			}
+			defer app.Close()
+		}
+	}
+
 	// #4: open the dashboard in the default browser when we run in a
 	// desktop session; headless (SSH/service/container) just prints.
-	// --no-browser skips it (servers, remote desktops, scripts).
-	if !noBrowser && lanip.HasGUI() {
+	// --no-browser skips it (servers, remote desktops, scripts). A
+	// double-click launch shows the control window instead of the
+	// browser; terminal/tray starts keep the historical browser open.
+	wantBrowser := !noBrowser && lanip.HasGUI()
+	if app != nil && mode == gui.ModeTrayWindow {
+		wantBrowser = false
+	}
+	if wantBrowser {
 		if err := openBrowser(url); err != nil {
 			log.Printf("browser open failed (%v) — open %s manually", err, url)
 		} else {
@@ -446,8 +541,8 @@ func run(portFlag int, bindFlag string, noBrowser bool, directFlag, levelOverrid
 		}
 	}
 
-	// Ctrl+C / SIGTERM: cancel sessions, exit clean (no state to save —
-	// sessions are RAM-only by design).
+	// Ctrl+C / SIGTERM / tray Quit: cancel sessions, exit clean (no
+	// state to save — sessions are RAM-only by design).
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	select {
@@ -457,6 +552,8 @@ func run(portFlag int, bindFlag string, noBrowser bool, directFlag, levelOverrid
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
+	case <-quitCh:
+		logx.Echo("engine: quitting from desktop surface — shutting down")
 	}
 	close(reapStop)
 	applier.stop()

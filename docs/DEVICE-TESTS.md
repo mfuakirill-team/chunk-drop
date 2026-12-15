@@ -153,9 +153,75 @@ show a harmless "vendor IE rejected" warning — the SSID still carries
 the marker), PBC join latency of a legacy GO from wpa_supplicant, and
 the exact naming of the Windows group adapter across driver builds.
 
+## H. Desktop tray + control window (GUI start mode)
+
+Windows 10/11 and Linux Cinnamon/X11 are the primary targets; macOS is
+best-effort/not implemented yet and must keep terminal/browser behavior.
+`USAGE.md` §3.2 explains the expected behavior.
+
+Windows:
+
+- [ ] **Double-click** `engine-windows-amd64.exe` in Explorer → the console
+      window disappears immediately; a tray icon and the Engine control
+      window appear; no browser opens automatically.
+- [ ] The control window shows the dashboard URL (**Open** opens the browser,
+      **Copy** copies to the clipboard), sync folder (**Open**), config path
+      (**Open**), Debug checkbox, **Show logs** button (collapsed by default),
+      and a status line with version + Direct link state.
+- [ ] **X** hides the window to the tray (engine keeps running); clicking the
+      tray icon reopens/focuses it.
+- [ ] Tray right-click menu: **Open window / Open dashboard / Open sync
+      folder / Open config folder / Quit**; hover tooltip is the dashboard
+      URL; clicking the icon opens the window. **Quit** shuts the engine down
+      cleanly (port released).
+- [ ] **Terminal launch** (`cmd`/PowerShell) → console stays attached and
+      output/exit/`Ctrl+C` are unchanged; tray icon appears; browser opens
+      unless `--no-browser`; no control window at startup.
+- [ ] **Second launch** while the first is in the tray → the existing window
+      comes to the front and the second process exits 0; no port conflict.
+- [ ] **Debug checkbox**: tick → debug lines start streaming immediately in
+      the logs pane/`engine.log`, an in-flight browser transfer and a Direct
+      link are not interrupted; `engine.toml` shows `log_level = "debug"`.
+      Untick → back to info, `log_level = "info"`. Restart → checkbox state
+      reflects the saved value. `--debug`/`--log-level` on the command line
+      still win for that run.
+- [ ] **Logs pane** shows the same timestamped lines as the terminal and
+      follows new lines; `%APPDATA%\chunkdrop\engine.log` exists in all modes
+      (also with `--no-gui`) and rotates at ~1 MiB × 3 files (let debug run
+      or fill it to confirm `engine.log.1`/`.2` and the cap).
+- [ ] `--gui` from a terminal opens the window; `--gui --no-gui` errors
+      clearly; `--no-gui` gives the old headless behavior (no tray/window,
+      multi-instance allowed).
+- [ ] Kill the engine (Task Manager) after a double-click launch → no
+      orphan console window remains.
+
+Linux (Cinnamon/X11 at minimum, XWayland acceptable):
+
+- [ ] Terminal launch → tray icon + browser opens (unless `--no-browser`),
+      no control window until chosen from the tray; console behavior
+      unchanged.
+- [ ] `--gui` or double-click/file-manager launch (no TTY) → tray icon +
+      control window, no browser; Open/Copy/sync/config/Debug/Show logs/X-to-
+      tray/tray Quit behave as on Windows (Copy works by pasting into another
+      app via Ctrl+V).
+- [ ] Control window layout is not clipped or squeezed at both collapsed and
+      logs-expanded sizes; resizing is locked; button hover/click hits the
+      right control.
+- [ ] Second launch focuses/shows the existing window and exits 0.
+- [ ] No StatusNotifierWatcher/tray host on the session bus (e.g. stop the
+      tray applet/panel host) → the control window opens directly and still
+      works; Quit via the window close button shuts the engine down.
+- [ ] Logout/SSH (`SSH_TTY`/no `DISPLAY`/no session bus) → unchanged headless
+      behavior, no GUI/DBus errors in the way.
+- [ ] `engine.log` lives in `~/.config/chunkdrop/`, rotates 1 MiB × 3, and
+      `--no-gui` still writes it.
+- [ ] macOS: launching still starts the terminal/browser engine (no error
+      dialog/crash from the missing desktop surface); Direct link card stays
+      `unsupported`.
+
 ---
 
 **When all boxes tick**: M0 + M1 device acceptance is done. After
 that: cut the `v0.1.0` release (owner, in the GitHub UI — the Release
-workflow builds and attaches the binaries automatically) and M2 (hub,
-needs explicit go-ahead).
+workflow builds and attaches the binaries automatically) and finish the
+remaining M2/hub follow-ups in `docs/PLAN.md`.

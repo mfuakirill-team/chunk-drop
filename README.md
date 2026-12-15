@@ -56,10 +56,19 @@ box).
 ### 3. Run it and send
 
 ```bash
-./bin/engine-linux-amd64
+./bin/engine-linux-amd64      # terminal launch: tray icon + dashboard in browser
 ```
 
-It prints the dashboard URL (`http://<lan-ip>:8090/`):
+On Windows, **double-click** `engine-windows-amd64.exe`: it hides the console,
+sits in the tray and opens a small **Engine control window** (dashboard
+address, sync folder, config path, live Debug checkbox, collapsible logs).
+A terminal launch keeps the console and opens the dashboard in the browser
+unless you pass `--no-browser`; `--no-gui` disables tray/window entirely.
+Closing the window hides it to the tray; **Quit** in the tray menu exits.
+A second launch focuses the running window instead of starting another engine.
+Details: `docs/USAGE.md` §3.2.
+
+The engine prints the dashboard URL (`http://<lan-ip>:8090/`):
 
 1. Open that URL in a browser on the sending machine.
 2. Paste the group key once (the browser remembers it).
@@ -71,8 +80,9 @@ It prints the dashboard URL (`http://<lan-ip>:8090/`):
    — see `docs/USAGE.md` §4.9.)
 
 4 GB or 400 small files — same flow; a dropped Wi-Fi moment resumes,
-nothing is ever uploaded to a server. All options, browser differences,
-firewall/unboxing troubleshooting: **`docs/USAGE.md`**.
+nothing is ever uploaded to a server. The engine also always writes a
+rotating `engine.log` next to its config (§3.2/§3 log notes). All options,
+browser differences, firewall/unboxing troubleshooting: **`docs/USAGE.md`**.
 
 ### 4. The other direction: phone → PC (M1)
 

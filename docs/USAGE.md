@@ -61,6 +61,7 @@ The engine stores its config in your home directory:
 | Linux/macOS | `~/.config/chunkdrop/engine.toml` |
 | Windows | `%APPDATA%\chunkdrop\engine.toml` (Explorer paste works) |
 
+The same directory also holds `engine.log` (always-on rotating log, §3).
 First run creates the file as a template and tells you so. On a fresh
 install the hub is **already configured** (`hub_url`/`stun_url` point at
 the default hub), so the internet mesh is on out of the box — the only
@@ -114,6 +115,7 @@ Edit `engine.toml`; restart the engine after changes.
 | Key | Default | Meaning |
 |---|---|---|
 | `port` | `8090` | TCP port the server binds. |
+| `log_level` | `info` | Persisted log verbosity: `debug`, `info`, `warn` or `error`. The desktop control window's **Debug mode** checkbox flips it live and saves it here (no restart); `--debug`/`--log-level` override it for that run. |
 | `bind_ip` | *(auto)* | LAN address to advertise in QR links. Only set it if auto-detect picks the wrong adapter (see §5.4 — auto-detect prefers the adapter with the default route and demotes virtual/VPN adapters). |
 | `hub_url` | `wss://drop.404.mn/hub/ws` (fresh installs) | Hub websocket endpoint. Empty (explicitly set in an older config) = internet mesh off: LAN-only, M0/M1 behavior. |
 | `stun_url` | `stun:drop.404.mn:3478` (fresh installs) | STUN server for WebRTC NAT traversal. Empty is fine on a plain LAN. |
@@ -142,6 +144,8 @@ directory.
 ./engine --bind 192.168.1.20 # pin the advertised LAN IP (see §5.4)
 ./engine --no-browser        # do not auto-open the dashboard on start
 ./engine --wifi-direct off   # one-off Direct-link off (config wins otherwise)
+./engine --gui               # force the tray + control window (desktop required)
+./engine --no-gui            # headless: no tray, no control window (old behavior)
 ./engine --debug             # verbose logs: every request, chunk, step
 ./engine --log-level warn    # quiet: info hidden (debug|info|warn|error)
 ./engine help                # all flags + the file paths of THIS setup
@@ -166,6 +170,15 @@ where files live. At startup the engine logs the same: the config line
 Lines look like `engine: [warn] upload: slot <id> restarted by the phone: state reset, staging wiped`.
 **When something misbehaves, run `./engine --debug` and retry** — every step
 and every error reason ends up on stderr.
+
+**Log file** (all modes, every platform): the engine always appends the same
+lines to `engine.log` next to `engine.toml` (`~/.config/chunkdrop/engine.log`,
+`%APPDATA%\chunkdrop\engine.log`). File and desktop-window lines carry a
+`YYYY-MM-DD HH:MM:SS` timestamp prefix; stderr keeps the terminal format
+above. Rotation is automatic: 1 MiB per file × 3 files (`engine.log`,
+`engine.log.1`, `engine.log.2`), so it can never fill the disk. A double-click
+Windows launch has no console — this file (and the control window's log pane)
+is where its output lives.
 
 Startup output:
 
@@ -205,6 +218,51 @@ discovery beacons on 8091/udp.
 The only Docker deployment in this repo is the **VPS hub** (a different
 program: presence + WebRTC signaling, no LAN, no files) — see
 `docs/DEPLOY-VPS.md`.
+
+### 3.2 Desktop tray and control window (Windows + Linux)
+
+The engine has a small desktop surface: a **tray icon** (StatusNotifierItem
+on Linux; the notification area on Windows) and an **Engine control window**.
+It is a control surface only — the transfer dashboard still lives in your
+browser.
+
+How it starts:
+
+| Launch | Result |
+|---|---|
+| **Double-click** the Windows exe (or `./engine` from a Linux file manager) | Tray icon + control window; the short-lived console window is hidden on Windows; no browser pop-up. If no tray host is available the window opens directly. |
+| **From a terminal** (`./engine`, `cmd`, PowerShell) | Tray icon + current behavior (browser opens unless `--no-browser`); no control window at startup. The console stays attached — wait/exit/`Ctrl+C` are unchanged. |
+| `--gui` | Force tray + control window (clear error when there is no desktop session). |
+| `--no-gui` | Disable tray and window — the historical headless behavior. |
+| SSH / no display / no session bus (Linux), or macOS/other (no native surface yet) | Unchanged headless/terminal behavior automatically. |
+
+The control window shows:
+
+- **Dashboard address** — **Open** (default browser) and **Copy** (clipboard).
+- **Sync folder** — **Open**.
+- **Config file** — **Open** (config folder).
+- **Debug mode (verbose logs)** — applies **immediately without restarting**
+  the engine: active transfers and an existing Direct link survive. Toggling
+  it calls the live logger and saves `log_level = "debug"|"info"` to
+  `engine.toml`. `--debug`/`--log-level` still take precedence for that run's
+  startup.
+- **Show logs / Hide logs** — collapsed by default; expands the window with
+  the last live log lines (same lines as the terminal, timestamped, with the
+  log-file path next to it).
+- A status line with the engine version and the current **Direct link** state.
+
+The **X** button hides the window to the tray (the engine keeps running);
+use the tray icon to reopen it. Quit from the tray menu (**Quit**) or press
+`Ctrl+C` in the terminal. Tray menu: **Open window**, **Open dashboard**,
+**Open sync folder**, **Open config folder**, **Quit**; its tooltip is the
+dashboard URL, and clicking the icon opens/focuses the window.
+
+Starting the engine a second time while the desktop surface is already
+running does not start a second engine: it focuses/opens the existing
+window and exits cleanly (`--no-gui` keeps the old multi-instance behavior).
+Linux GUI is tested against Cinnamon/X11 (XWayland also works); Windows 10/11
+is the other primary target. macOS currently keeps the terminal/browser
+behavior (no tray/window); Direct link there remains `unsupported`.
 
 ---
 
@@ -491,11 +549,15 @@ caveat, §4.2.)
 - **Android Chrome**: the default is **Downloads** (or the folder the
   picker offered).
 
-### 5.7 Windows: engine window closes instantly
+### 5.7 Windows: double-click shows no console / engine seems gone
 
-Run it from PowerShell (`cd` to the folder, `.\engine-windows-amd64.exe`)
-so output and errors stay visible. SmartScreen refusals close the window
-silently — run via right-click → **Run anyway** once.
+A double-click launch is supposed to hide its console and live in the tray +
+control window (§3.2). Look for the ChunkDrop tray icon (click it to reopen
+the window), and read `%APPDATA%\chunkdrop\engine.log` or the window's
+**Show logs** pane for output and any startup error. To watch startup output
+live instead, run from PowerShell (`cd` to the folder,
+`.\engine-windows-amd64.exe`) or pass `--no-gui`. SmartScreen refusals close
+the window silently — run via right-click → **Run anyway** once.
 
 ### 5.8 Restart / resume behavior — quick table
 
@@ -749,9 +811,14 @@ engine help
 engine --port <n>       bind a different port (default 8090 / config)
 engine --bind <ip>      advertise a specific LAN IP in the QR
 engine --wifi-direct auto|off   Direct link on/off (default: config, auto)
+engine --gui            force tray + control window (needs a desktop session)
+engine --no-gui         disable tray + window (headless behavior)
+engine --debug          shorthand for --log-level debug
+engine --log-level debug|info|warn|error
 ```
 
-Exit codes: 0 clean shutdown (`Ctrl+C`/SIGTERM), 1 fatal startup error
+Exit codes: 0 clean shutdown (`Ctrl+C`/SIGTERM/tray Quit) or a second
+launch handing focus to the running desktop instance, 1 fatal startup error
 (port busy, config unreadable). A busy port retries binding all
 interfaces once before giving up.
 
@@ -801,6 +868,8 @@ browser, and the exact step from this guide.
 | Upload direction (phone → PC) | ✅ M1 |
 | Internet mode via VPS hub | ✅ M2 steps ①–⑤ (presence, tunnel, relay fallback, global mesh mode, live speed columns) |
 | Direct link (engine↔engine WiFi Direct, different WiFi networks) | ✅ feature D — Windows↔Linux + Linux↔Linux paths built; real-radio pass pending (DEVICE-TESTS.md §G) |
+| Desktop tray + Engine control window (Windows, Linux/X11; GUI start mode) | ✅ built — device pass pending (DEVICE-TESTS.md §H); macOS keeps terminal/browser behavior |
+| Rotating `engine.log` (1 MiB × 3) + live debug toggle | ✅ built |
 | Resume-after-close for receivers | ⬜ M3 |
 | Real-device test matrix (iPhone/Android/Windows engines) | ⬜ needs hardware |
 | Service worker / offline caching | ⬜ deliberately none (§4.9) |
