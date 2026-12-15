@@ -110,11 +110,20 @@ Setup:
 
 - [ ] Linux: `sudo usermod -aG netdev $USER` (re-login) +
       `sudo setcap cap_net_admin=ep ./engine`; `wpa_supplicant`
-      running (normal distro default). Dashboard card shows the state
-      with a **detail line** at all times — never blank.
-- [ ] Windows: first start → allow the firewall prompt for the engine.
+      running with CONFIG_P2P (normal distro default); `ip` from
+      iproute2 and ideally `dhcpcd` or `dhclient` in PATH. Dashboard
+      card shows the state with a **detail line** at all times — never
+      blank.
+- [ ] Windows: PowerShell 5.1 + `Get-NetAdapter` available (standard
+      Windows 10/11); first start → allow the firewall prompt for the
+      engine.
 - [ ] Both engines on (`wifi_direct` default `auto`), each in a
       different network.
+- [ ] Start one engine with `--wifi-direct off` on Linux/Windows with
+      no `bind_ip`/`--bind`: log says it binds all interfaces because
+      Direct link is available; toggle Direct link **on** on the
+      dashboard without restarting → it probes and starts normally
+      (the P2P interface is reachable over HTTP).
 
 Tests:
 
@@ -146,12 +155,22 @@ Tests:
 - [ ] **Off really is off**: toggle `off` on both → no Wi-Fi Direct
       virtual adapters appear (`ip addr` / `Get-NetAdapter
       -InterfaceDescription '*Wi-Fi Direct*'`); normal WiFi carries on.
+- [ ] **No leftover publisher on Windows**: after toggle off (or
+      engine quit), no `powershell` process running
+      `chunkdrop-direct-advertise-*.ps1`, and no such temp script left
+      in `%TEMP%`; the virtual adapter disappears. Starting a second
+      link session creates a fresh script path.
 
 Known-risk areas for iteration (device feedback wanted): whether
-Windows' legacy-mode publisher accepts the vendor IE (the card may
-show a harmless "vendor IE rejected" warning — the SSID still carries
-the marker), PBC join latency of a legacy GO from wpa_supplicant, and
-the exact naming of the Windows group adapter across driver builds.
+Windows' legacy-mode publisher accepts the vendor IE (if the card
+shows "vendor IE rejected" — now kept in the detail — the legacy SSID
+still carries the marker, but Linux's wpa_supplicant D-Bus peer
+properties may not expose the SSID, so verification of that fallback
+is pending), whether Windows' custom IE shows up in wpa_supplicant's
+`Peer.VSIE` on each distro's wpa_supplicant build, PBC join latency of
+a legacy GO from wpa_supplicant, DHCP vs IPv4LL timing on a joined
+group, and the exact naming of the Windows group adapter across driver
+builds.
 
 ## H. Desktop tray + control window (GUI start mode)
 

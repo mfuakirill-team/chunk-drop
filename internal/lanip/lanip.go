@@ -116,6 +116,12 @@ var virtualAdapters = []string{
 
 func virtualAdapter(name string) bool {
 	n := strings.ToLower(name)
+	// P2P group/management interfaces (Linux: p2p-wlan0-0,
+	// p2p-dev-wlan0; some drivers use p2p_…): demote them so the
+	// normal LAN adapter stays the advertised/QR address.
+	if strings.HasPrefix(n, "p2p-") || strings.HasPrefix(n, "p2p_") {
+		return true
+	}
 	for _, frag := range virtualAdapters {
 		if strings.Contains(n, frag) {
 			return true
@@ -188,16 +194,10 @@ func BroadcastAddrs() []string {
 			if !ok {
 				continue
 			}
-			ip4 := ipn.IP.To4()
-			if ip4 == nil || ipn.IP.IsLoopback() {
+			s, ok := ipv4Broadcast(ipn)
+			if !ok {
 				continue
 			}
-			bc := make(net.IP, len(ip4))
-			copy(bc, ip4)
-			for i := range bc {
-				bc[i] |= ^ipn.Mask[i]
-			}
-			s := bc.String()
 			if !seen[s] {
 				seen[s] = true
 				out = append(out, s)
@@ -205,6 +205,39 @@ func BroadcastAddrs() []string {
 		}
 	}
 	return out
+}
+
+// ipv4Broadcast computes the directed broadcast address for an IPv4
+// interface address. Handles both 4-byte IPv4 masks and 16-byte
+// IPv4-mapped masks (::ffff:a.b.c.d/120 -> /24), guards per-interface
+// mask lengths and skips loopback / malformed masks instead of
+// indexing out of range.
+func ipv4Broadcast(ipn *net.IPNet) (string, bool) {
+	if ipn == nil {
+		return "", false
+	}
+	ip4 := ipn.IP.To4()
+	if ip4 == nil || ipn.IP.IsLoopback() {
+		return "", false
+	}
+	ones, bits := ipn.Mask.Size()
+	if bits == 16 || bits == 128 {
+		if ones < bits-32 {
+			return "", false
+		}
+		ones -= bits - 32
+	} else if bits != 32 {
+		return "", false // non-contiguous/unknown mask
+	}
+	if ones < 0 || ones > 32 {
+		return "", false
+	}
+	mask := net.CIDRMask(ones, 32)
+	bc := make(net.IP, 4)
+	for i := 0; i < 4; i++ {
+		bc[i] = ip4[i] | ^mask[i]
+	}
+	return bc.String(), true
 }
 
 // HasGUI reports whether this engine runs inside a desktop session —

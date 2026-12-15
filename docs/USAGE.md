@@ -116,7 +116,7 @@ Edit `engine.toml`; restart the engine after changes.
 |---|---|---|
 | `port` | `8090` | TCP port the server binds. |
 | `log_level` | `info` | Persisted log verbosity: `debug`, `info`, `warn` or `error`. The desktop control window's **Debug mode** checkbox flips it live and saves it here (no restart); `--debug`/`--log-level` override it for that run. |
-| `bind_ip` | *(auto)* | LAN address to advertise in QR links. Only set it if auto-detect picks the wrong adapter (see §5.4 — auto-detect prefers the adapter with the default route and demotes virtual/VPN adapters). |
+| `bind_ip` | *(auto)* | LAN address to advertise in QR links. Only set it if auto-detect picks the wrong adapter (see §5.4 — auto-detect prefers the adapter with the default route and demotes virtual/VPN adapters). On a Direct-link-capable host (Linux/Windows) leaving this empty binds all interfaces so the runtime P2P interface is reachable; pinning an IP overrides that and limits Direct link to that address. |
 | `hub_url` | `wss://drop.404.mn/hub/ws` (fresh installs) | Hub websocket endpoint. Empty (explicitly set in an older config) = internet mesh off: LAN-only, M0/M1 behavior. |
 | `stun_url` | `stun:drop.404.mn:3478` (fresh installs) | STUN server for WebRTC NAT traversal. Empty is fine on a plain LAN. |
 | `mesh_mode` | `auto` | Global mesh mode (§4.2.1): `auto` (LAN + internet), `local` (LAN only, hub off) or `internet` (hub only). The dashboard's Mesh mode card writes this; hand-editing works too. |
@@ -202,7 +202,7 @@ Node, no web server needed on the receiving or sending machine.**
 
 What the engine does while running:
 
-- Binds the LAN address it auto-detected (or `bind_ip`/`-bind`).
+- Binds the LAN address it auto-detected (or `bind_ip`/`-bind`). On a Direct-link-capable host (Linux/Windows) with no pinned IP it binds all interfaces instead, so the P2P group interface that appears at runtime is reachable and the dashboard Direct link toggle works without a restart.
 - Sessions live **only in RAM** — reboot/close loses them (nothing
   corrupts; just restart the transfer).
 - Sessions expire after **24 h**.
@@ -713,8 +713,12 @@ automatically.
 Each engine advertises a marker — `ChunkDrop-<id8>` where `<id8>` is 8
 hex chars of its device ID, plus `-C` when it *can take the client
 role* — in the Wi-Fi Direct beacon (Linux: the P2P device name;
-Windows: the legacy SSID + a vendor information element). When a peer
-with the marker is seen:
+Windows: the legacy SSID + a custom vendor information element, OUI
+`50:6F:9A`, OUI type `0x11`). Linux reads the peer marker from
+wpa_supplicant's `Peer.DeviceName` and from raw/unrecognized vendor IEs
+(`Peer.VSIE`, where the Windows custom IE lands), with WPS vendor
+extensions (`Peer.VendorExtension`) and `Peer.IEs` scanned as fallbacks.
+When a peer with the marker is seen:
 
 | Situation | Outcome |
 |---|---|
@@ -725,19 +729,31 @@ with the marker is seen:
 ### 6.2 Platform notes
 
 **Windows (group owner).** The engine drives WinRT's
-`WiFiDirectAdvertisementPublisher` through a small embedded PowerShell
-script — legacy mode, which is what makes the group connectable by
-non-Windows peers and runs Windows' own DHCP on the group
-(`192.168.137.x`-style), so joiners get addresses with no work on the
-Windows side. First run may pop a Windows firewall prompt for the
-engine — allow it (§Setup in DEVICE-TESTS.md). A client connecting
-shows up as a `Local Area Connection* N` virtual adapter; the
-dashboard card turns `up` when it has an address.
+`WiFiDirectAdvertisementPublisher` (Windows 10+) through a small
+embedded PowerShell script — autonomous group owner + legacy mode,
+which is what makes the group connectable by non-Windows peers and
+runs Windows' own DHCP on the group (`192.168.137.x`-style), so joiners
+get addresses with no work on the Windows side. The script is written
+to a unique temp file per link session and removed on stop; stopping
+kills the publisher process so nothing advertises in the background.
+The probe checks for PowerShell, the WinRT Wi-Fi Direct types and a
+visible 802.11 adapter (`Get-NetAdapter`). First run may pop a Windows
+firewall prompt for the engine — allow it (§Setup in DEVICE-TESTS.md).
+A client connecting shows up as a `Local Area Connection* N` / `Wi-Fi
+Direct` virtual adapter; the dashboard card turns `up` when it has an
+IPv4 address (the watcher also recognises an adapter that already
+exists).
 
 **Linux (group owner or client).** The engine talks to
 `wpa_supplicant` over the system D-Bus (the same instance
 NetworkManager drives; wpa_supplicant must be built with CONFIG_P2P —
-every mainstream distro is). Two privileges are needed, once:
+every mainstream distro is). The probe checks for the `ip` binary,
+system D-Bus reachability, a managed Wi-Fi interface and read access to
+`P2PDeviceConfig` (which also verifies CONFIG_P2P + permissions). All
+D-Bus calls and helper processes are time-bounded so a wedged daemon
+or DHCP client cannot stall teardown; address bring-up (DHCP/IPv4LL)
+runs off the signal loop and is canceled if the group ends. Two
+privileges are needed, once:
 
 ```sh
 # talk to wpa_supplicant (its D-Bus policy allows the netdev group):
@@ -774,10 +790,17 @@ The dashboard's **Direct link** card (local-only, group-key gated;
 | `up` | Link formed and the group interface has an address — the detail names it (`direct link up on p2p-wlan0-0`); discovery + sync now flow over it. |
 
 Troubleshooting: the detail line on the card is the honest reason —
-missing `ip` (iproute2), wpa_supplicant absent/no netdev group, no
-CAP_NET_ADMIN, "vendor IE rejected" (harmless — the SSID still carries
-the marker). The normal WiFi connection is never replaced or torn
-down by any of these paths.
+missing `ip` (iproute2), wpa_supplicant absent/no netdev group/P2P
+config access, no CAP_NET_ADMIN, PowerShell missing / WinRT types
+unavailable / no 802.11 adapter (Windows), probe timeout, IPv4LL
+address conflict (a fresh address is picked on retry), or "vendor IE
+rejected" (Windows still advertises via the legacy SSID, but the
+warning stays in the detail; without the custom IE Linux peers may not
+recognise the marker through wpa_supplicant's D-Bus peer properties).
+The normal WiFi connection is never replaced or torn down by any of
+these paths. Remember: a pinned `bind_ip`/`--bind` limits HTTP
+reachability over the runtime P2P interface; leave it auto if you use
+Direct link.
 
 ---
 

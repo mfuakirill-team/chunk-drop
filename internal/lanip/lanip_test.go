@@ -80,6 +80,13 @@ func TestVirtualAdapter(t *testing.T) {
 			t.Errorf("%q should be treated as a virtual/VPN adapter", n)
 		}
 	}
+	// P2P group/management interfaces are demoted too, regardless of
+	// driver naming (p2p-wlan0-0, p2p-dev-wlan0, p2p_...).
+	for _, n := range []string{"p2p-wlan0-0", "p2p-dev-wlan0", "p2p_wlan0"} {
+		if !virtualAdapter(n) {
+			t.Errorf("%q should be treated as a virtual/P2P adapter", n)
+		}
+	}
 	no := []string{"Wi-Fi", "Ethernet", "Ethernet 2", "WLAN", "eth0", "en0"}
 	for _, n := range no {
 		if virtualAdapter(n) {
@@ -96,5 +103,30 @@ func TestBindAddr(t *testing.T) {
 	// Pinned advertise IP wins even when not enumerated (VPN edge).
 	if got := BindAddr(cs, "10.9.9.9", 8090); got != "10.9.9.9:8090" {
 		t.Errorf("BindAddr fallback = %q", got)
+	}
+}
+
+func TestIPv4Broadcast(t *testing.T) {
+	cases := []struct {
+		name string
+		ipn  *net.IPNet
+		ok   bool
+		want string
+	}{
+		{"slash24", &net.IPNet{IP: net.ParseIP("192.168.1.5"), Mask: net.CIDRMask(24, 32)}, true, "192.168.1.255"},
+		{"slash32", &net.IPNet{IP: net.ParseIP("10.0.0.7"), Mask: net.CIDRMask(32, 32)}, true, "10.0.0.7"},
+		{"slash16", &net.IPNet{IP: net.ParseIP("169.254.3.4"), Mask: net.CIDRMask(16, 32)}, true, "169.254.255.255"},
+		// IPv4-mapped IPv6 mask (16 bytes): /120 means /24 in v4 terms.
+		{"mapped", &net.IPNet{IP: net.ParseIP("::ffff:192.168.5.9"), Mask: net.CIDRMask(120, 128)}, true, "192.168.5.255"},
+		{"loopback", &net.IPNet{IP: net.ParseIP("127.0.0.1"), Mask: net.CIDRMask(8, 32)}, false, ""},
+		{"noncontiguous", &net.IPNet{IP: net.ParseIP("10.0.0.1"), Mask: net.IPMask{0xff, 0x00, 0xff, 0x00}}, false, ""},
+		{"short-mask", &net.IPNet{IP: net.ParseIP("10.0.0.1"), Mask: net.IPMask{0xff}}, false, ""},
+		{"ipv6", &net.IPNet{IP: net.ParseIP("fe80::1"), Mask: net.CIDRMask(64, 128)}, false, ""},
+	}
+	for _, tc := range cases {
+		got, ok := ipv4Broadcast(tc.ipn)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("%s: ipv4Broadcast = %q,%v want %q,%v", tc.name, got, ok, tc.want, tc.ok)
+		}
 	}
 }

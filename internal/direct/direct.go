@@ -200,6 +200,11 @@ const maintainIntervalDefault = 3 * time.Second
 // without an engine restart.
 const probeInterval = 60 * time.Second
 
+// teardownTimeout bounds backend cleanup calls (D-Bus round trips,
+// child-process wait) so a wedged daemon or dying helper cannot hang
+// the manager's reconciliation loop.
+const teardownTimeout = 3 * time.Second
+
 // Manager is the link state machine. Create with New, start with Run.
 // All methods are safe for concurrent use (the HTTP handlers and the
 // run loop race on everything).
@@ -269,11 +274,15 @@ func New(enabled bool, self Self, logf func(string, ...any), backend Backend) *M
 // engine; also how tests inject fakes). Any running link is stopped
 // first; the new backend is probed on the next maintain.
 func (m *Manager) SetBackend(b Backend) {
+	// Serialize with maintain(): swap + old-link teardown must not
+	// interleave with a reconcile that already read the old backend.
+	m.reconcile.Lock()
 	m.stopLink()
 	m.mu.Lock()
 	m.backend = b
 	m.probed = false // a new backend must be re-probed
 	m.mu.Unlock()
+	m.reconcile.Unlock()
 	m.maintain()
 }
 

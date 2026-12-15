@@ -295,6 +295,28 @@ func TestMarkerProtocol(t *testing.T) {
 	}
 }
 
+// Windows peers advertise the marker in WinRT custom IE bytes: the raw
+// beacon IE (id 0xdd, length, OUI 50:6F:9A, OuiType 0x11, UTF-8 marker)
+// is exposed by wpa_supplicant as Peer.VSIE. Uppercase hex markers are
+// normalized and the -C flag is preserved.
+func TestParseMarkerWindowsVSIE(t *testing.T) {
+	ie := append([]byte{0xdd, 0x20, 0x50, 0x6f, 0x9a, 0x11}, []byte("ChunkDrop-ABCDEF12-C")...)
+	id8, canJoin, ok := ParseMarker(string(ie))
+	if !ok || id8 != "abcdef12" || !canJoin {
+		t.Fatalf("VSIE marker = %q %v %v", id8, canJoin, ok)
+	}
+	// A marker embedded in concatenated vendor IEs with a long boundary.
+	padded := append([]byte{0xdd, 0x01, 0xaa}, []byte(" xx ChunkDrop-12345678-C yy")...)
+	id8, canJoin, ok = ParseMarker(string(padded))
+	if !ok || id8 != "12345678" || !canJoin {
+		t.Fatalf("embedded padded marker = %q %v %v", id8, canJoin, ok)
+	}
+	// Hex run directly after the id is not swallowed as an id8 match.
+	if _, _, ok := ParseMarker("ChunkDrop-abcdef123"); ok {
+		t.Error("9-hex suffix must not parse as an 8-hex marker")
+	}
+}
+
 // State vocabulary sanity: the states the dashboard can see.
 func TestStateVocabulary(t *testing.T) {
 	for _, s := range []string{
