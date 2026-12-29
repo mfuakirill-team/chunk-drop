@@ -95,7 +95,7 @@ func linuxDialog(kind string, multiple bool) ([]string, error) {
 // windowsDialog runs a PowerShell OpenFileDialog / FolderBrowserDialog.
 func windowsDialog(folder bool) ([]string, error) {
 	ps := windowsScript(folder)
-	out, err := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", ps).Output()
+	out, err := hiddenCommand("powershell", "-NoProfile", "-NonInteractive", "-Command", ps).Output()
 	if err != nil {
 		return nil, nil // cancelled / headless service session
 	}

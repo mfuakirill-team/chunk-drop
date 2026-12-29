@@ -22,7 +22,8 @@ const (
 	// browser opens unless --no-browser.
 	ModeTray
 	// ModeTrayWindow: desktop double-click / --gui — tray icon plus the
-	// control window; no automatic browser launch.
+	// control window; the browser dashboard also opens unless
+	// --no-browser.
 	ModeTrayWindow
 )
 

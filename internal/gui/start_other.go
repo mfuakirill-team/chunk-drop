@@ -1,10 +1,10 @@
-//go:build !linux && !windows
+//go:build !linux && !windows && !darwin
 
 package gui
 
 import "fmt"
 
-// App is the desktop surface handle; macOS/other platforms have no
+// App is the desktop surface handle; this platform has no desktop
 // implementation yet.
 type App struct{}
 

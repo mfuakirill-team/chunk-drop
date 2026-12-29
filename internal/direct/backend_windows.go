@@ -39,8 +39,22 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
+
+const createNoWindow = 0x08000000
+
+// hideChildConsole keeps Windows from allocating a console window for
+// the PowerShell helper processes (Probe/Link otherwise flash a black
+// window on every spawn/retry).
+func hideChildConsole(cmd *exec.Cmd) *exec.Cmd {
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: createNoWindow,
+	}
+	return cmd
+}
 
 // syncBuffer is a goroutine-safe bytes.Buffer for capturing the child
 // process's stderr while the Link loop may read it concurrently.
@@ -83,9 +97,9 @@ func (b *winBackend) Probe(ctx context.Context) (bool, string) {
 	}
 	pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(pctx, "powershell",
+	cmd := hideChildConsole(exec.CommandContext(pctx, "powershell",
 		"-NoProfile", "-NonInteractive",
-		"-EncodedCommand", encodePowerShellCommand(probeScript))
+		"-EncodedCommand", encodePowerShellCommand(probeScript)))
 	var stderr syncBuffer
 	cmd.Stderr = &stderr
 	err := cmd.Run()
@@ -149,9 +163,9 @@ func (b *winBackend) Link(ctx context.Context, self Self, onState func(string, s
 		return fmt.Errorf("close %s: %w", script, err)
 	}
 
-	cmd := exec.CommandContext(ctx, "powershell",
+	cmd := hideChildConsole(exec.CommandContext(ctx, "powershell",
 		"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-		"-File", script, "-Marker", marker)
+		"-File", script, "-Marker", marker))
 	var stderr syncBuffer
 	cmd.Stderr = &stderr
 	// Own pipe: assigning io.PipeWriter to Stdout makes os/exec copy the

@@ -1,9 +1,9 @@
-//go:build !linux && !windows
+//go:build !linux && !windows && !darwin
 
 package gui
 
 // Instance is a no-op single-instance guard on platforms without a
-// desktop surface yet.
+// desktop surface.
 type Instance struct{}
 
 // Acquire always succeeds on unsupported GUI platforms.

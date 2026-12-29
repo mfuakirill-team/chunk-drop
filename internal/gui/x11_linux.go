@@ -60,7 +60,13 @@ type x11Window struct {
 	clipboard   string
 	width       int
 	height      int
+	minH        int
+	resizeGen   int
 	lastKey     string
+	back        xproto.Pixmap
+	backW       int
+	backH       int
+	bgCleared   bool
 }
 
 func internAtom(c *xgb.Conn, name string) (xproto.Atom, error) {
@@ -109,14 +115,20 @@ func (w *x11Window) setIcon() {
 		w.atoms.netWmIcon, xproto.AtomCardinal, 32, uint32(len(data)/4), data).Check()
 }
 
-func (w *x11Window) setSizeHints(h int) {
-	// WM_NORMAL_HINTS / WM_SIZE_HINTS: 18 CARD32 values.
+func sizeHintValues(minW, minH int) []uint32 {
+	// WM_NORMAL_HINTS / WM_SIZE_HINTS: 18 CARD32 values:
+	// x, y, width, height, min_width, min_height, max_width, max_height, ...
+	// Width is resizable (bounded below by the responsive layout minimum);
+	// height follows content and the log panel, so only PMinSize is set.
 	vals := make([]uint32, 18)
-	vals[0] = 16 | 32 // PMinSize | PMaxSize
-	vals[5] = winWidth
-	vals[6] = uint32(h)
-	vals[7] = winWidth
-	vals[8] = uint32(h)
+	vals[0] = 16 // PMinSize
+	vals[4] = uint32(minW)
+	vals[5] = uint32(minH)
+	return vals
+}
+
+func (w *x11Window) setSizeHints(minW, minH int) {
+	vals := sizeHintValues(minW, minH)
 	data := make([]byte, len(vals)*4)
 	for i, v := range vals {
 		xgb.Put32(data[i*4:], v)
@@ -141,6 +153,13 @@ func newX11Window(opts *Options) (*x11Window, error) {
 		conn.Close()
 		return nil, fmt.Errorf("fonts: %w", err)
 	}
+	initialW := initialWindowWidth(int(screen.WidthInPixels))
+	initialImg, _, initialMinH := renderer.draw(uiRenderState{
+		opts:    opts,
+		debugOn: opts.debugEnabled(),
+		now:     time.Now(),
+	}, initialW, 0)
+	initialH := initialImg.Bounds().Dy()
 	w := &x11Window{
 		conn:     conn,
 		screen:   *screen,
@@ -149,8 +168,9 @@ func newX11Window(opts *Options) (*x11Window, error) {
 		evCh:     make(chan xEvent, 64),
 		cmdCh:    make(chan func(), 16),
 		done:     make(chan struct{}),
-		width:    winWidth,
-		height:   winCollapsedH,
+		width:    initialW,
+		height:   initialH,
+		minH:     initialMinH,
 	}
 	intern := func(name string) (xproto.Atom, error) { return internAtom(conn, name) }
 	if w.atoms.wmProtocols, err = intern("WM_PROTOCOLS"); err != nil {
@@ -214,9 +234,25 @@ func newX11Window(opts *Options) (*x11Window, error) {
 	}
 	w.wid, w.gc = wid, gc
 
+	winX := (int(w.screen.WidthInPixels) - initialW) / 2
+	winY := (int(w.screen.HeightInPixels) - initialH) / 2
+	if winX < 0 {
+		winX = 0
+	}
+	if winY < 0 {
+		winY = 0
+	}
+	// Give the window our background color so newly exposed areas during
+	// interactive resizing are painted instead of showing garbage until
+	// the next blit arrives.
+	var bgPixel uint32 = 0xf4f6fb
+	if w.screen.RootDepth < 24 {
+		bgPixel = 0
+	}
 	if err := xproto.CreateWindowChecked(conn, w.screen.RootDepth, wid, w.screen.Root,
-		0, 0, uint16(winWidth), uint16(winCollapsedH), 0,
-		xproto.WindowClassInputOutput, w.screen.RootVisual, 0, []uint32{}).Check(); err != nil {
+		int16(winX), int16(winY), uint16(initialW), uint16(initialH), 0,
+		xproto.WindowClassInputOutput, w.screen.RootVisual, xproto.CwBackPixel,
+		[]uint32{bgPixel}).Check(); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("X11 create window: %w", err)
 	}
@@ -233,7 +269,7 @@ func newX11Window(opts *Options) (*x11Window, error) {
 	}
 	w.setTitle("ChunkDrop Engine")
 	w.setIcon()
-	w.setSizeHints(winCollapsedH)
+	w.setSizeHints(winMinW, initialMinH)
 	proto := make([]byte, 4)
 	xgb.Put32(proto, uint32(w.atoms.wmDeleteWindow))
 	_ = xproto.ChangePropertyChecked(conn, xproto.PropModeReplace, wid,
@@ -288,15 +324,39 @@ func (w *x11Window) showLocked() {
 	} else {
 		xproto.ConfigureWindow(w.conn, w.wid, xproto.ConfigWindowStackMode,
 			[]uint32{uint32(xproto.StackModeAbove)})
+		w.refresh(true)
 	}
-	ev := xproto.ClientMessageEvent{
-		Format: 32,
-		Window: w.wid,
-		Type:   w.atoms.netActiveWindow,
-		Data:   xproto.ClientMessageDataUnion{Data32: []uint32{2, 0, 0, 0, 0}},
-	}
+	// After the first frame is on screen, stop asking the X server to
+	// clear newly exposed regions to the background color on every
+	// resize step (that clear is what shows up as a white flash).
+	w.clearBackground()
+	ev := activeWindowMessage(w.wid, w.atoms.netActiveWindow)
 	_ = xproto.SendEvent(w.conn, false, w.screen.Root,
 		uint32(xproto.EventMaskSubstructureRedirect|xproto.EventMaskSubstructureNotify), string(ev.Bytes())).Check()
+}
+
+func (w *x11Window) clearBackground() {
+	if w.bgCleared {
+		return
+	}
+	w.bgCleared = true
+	// Background pixmap None: no server-side fill on resize/expose.
+	_ = xproto.ChangeWindowAttributesChecked(w.conn, w.wid,
+		xproto.CwBackPixmap, []uint32{0}).Check()
+}
+
+// activeWindowMessage builds an EWMH _NET_ACTIVE_WINDOW ClientMessage.
+// xgb's ClientMessageEvent.Bytes serializes the union through Data8, so
+// Data8 must be populated (using only Data32 panics inside xgb).
+func activeWindowMessage(wid xproto.Window, atom xproto.Atom) xproto.ClientMessageEvent {
+	data := make([]byte, 20)
+	xgb.Put32(data[0:], 2) // source indication: pager/taskbar
+	return xproto.ClientMessageEvent{
+		Format: 32,
+		Window: wid,
+		Type:   atom,
+		Data:   xproto.ClientMessageDataUnion{Data8: data},
+	}
 }
 
 func (w *x11Window) hideLocked() {
@@ -353,6 +413,27 @@ func (w *x11Window) handleEvent(ev xgb.Event) {
 				}
 			}
 		}
+	case xproto.ConfigureNotifyEvent:
+		if e.Window == w.wid {
+			nw, nh := int(e.Width), int(e.Height)
+			if nw != w.width || nh != w.height {
+				w.width, w.height = nw, nh
+				w.lastKey = ""
+				w.refresh(true)
+				// Wait for interactive resizing to settle, then fit the
+				// collapsed height back to the content (or ensure the
+				// expanded log panel has its minimum height).
+				w.resizeGen++
+				gen := w.resizeGen
+				time.AfterFunc(250*time.Millisecond, func() {
+					w.post(func() {
+						if w.resizeGen == gen {
+							w.autoFitHeight()
+						}
+					})
+				})
+			}
+		}
 	case xproto.ClientMessageEvent:
 		if e.Format == 32 && e.Type == w.atoms.wmProtocols &&
 			len(e.Data.Data32) > 0 && xproto.Atom(e.Data.Data32[0]) == w.atoms.wmDeleteWindow {
@@ -376,6 +457,39 @@ func (w *x11Window) toast(msg string) {
 	w.statusUntil = time.Now().Add(4 * time.Second)
 	w.lastKey = ""
 	w.refresh(true)
+}
+
+func (w *x11Window) configureHeight(h int) {
+	if h <= 0 || h > 65535 {
+		return
+	}
+	xproto.ConfigureWindow(w.conn, w.wid, xproto.ConfigWindowHeight,
+		[]uint32{uint32(h)})
+}
+
+// autoFitHeight runs after an interactive resize settles. Collapsed
+// windows snap back to their content height; expanded log panels keep a
+// user-chosen larger height but never stay below their minimum.
+func (w *x11Window) autoFitHeight() {
+	if !w.visible {
+		return
+	}
+	plan := w.renderer.layout(uiRenderState{
+		opts:      w.opts,
+		logsOpen:  w.logsOpen,
+		debugOn:   w.opts.debugEnabled(),
+		statusMsg: w.statusMsg,
+		now:       time.Now(),
+	}, w.width, w.height)
+	target := plan.minH
+	if w.logsOpen {
+		if w.height >= target {
+			return
+		}
+	} else if w.height == target {
+		return
+	}
+	w.configureHeight(target)
 }
 
 func (w *x11Window) dispatch(act action) {
@@ -415,17 +529,37 @@ func (w *x11Window) dispatch(act action) {
 		w.refresh(true)
 	case actToggleLogs:
 		w.logsOpen = !w.logsOpen
-		h := winCollapsedH
-		if w.logsOpen {
-			h = winExpandedH
-		}
-		w.height = h
-		w.setSizeHints(h)
-		xproto.ConfigureWindow(w.conn, w.wid,
-			xproto.ConfigWindowWidth|xproto.ConfigWindowHeight,
-			[]uint32{winWidth, uint32(h)})
 		w.lastKey = ""
+		plan := w.renderer.layout(uiRenderState{
+			opts:      w.opts,
+			logsOpen:  w.logsOpen,
+			debugOn:   w.opts.debugEnabled(),
+			statusMsg: w.statusMsg,
+			now:       time.Now(),
+		}, w.width, 0)
+		w.setSizeHints(winMinW, plan.minH)
 		w.refresh(true)
+		if w.logsOpen {
+			// Open with a comfortable default log area, capped to the
+			// available screen height. Configure the real X11 window
+			// after the immediate redraw so it wins over the render's
+			// minimum-height request, and the log pane becomes visible
+			// even when the window was previously very short.
+			target := plan.height
+			if maxH := int(w.screen.HeightInPixels) - 80; maxH > 0 && target > maxH {
+				if maxH < plan.minH {
+					maxH = plan.minH
+				}
+				target = maxH
+			}
+			if w.height < target {
+				w.configureHeight(target)
+			}
+		} else if w.height != plan.minH {
+			w.configureHeight(plan.minH)
+		}
+	case actShareExe:
+		w.shareExe()
 	}
 }
 
@@ -482,7 +616,7 @@ func (w *x11Window) refresh(force bool) {
 	if w.logsOpen {
 		lines = logLines()
 	}
-	key := fmt.Sprintf("%v|%v|%s|%s|%s|%s", w.logsOpen, w.opts.debugEnabled(),
+	key := fmt.Sprintf("%d|%d|%v|%v|%s|%s|%s|%s", w.width, w.height, w.logsOpen, w.opts.debugEnabled(),
 		w.statusMsg, state, detail, strings.Join(lines, "\n"))
 	if !force && key == w.lastKey {
 		return
@@ -496,39 +630,104 @@ func (w *x11Window) refresh(force bool) {
 		statusMsg: w.statusMsg,
 		now:       time.Now(),
 	}
-	img, zones := w.renderer.draw(st)
+	img, zones, minH := w.renderer.draw(st, w.width, w.height)
 	w.zones = zones
+	b := img.Bounds()
+	nw, nh := b.Dx(), b.Dy()
+	if minH != w.minH {
+		w.minH = minH
+		w.setSizeHints(winMinW, minH)
+	}
+	// Only grow/clamp the real window when the layout needs more room
+	// (narrow wrap or a log pane below its minimum). Never shrink here:
+	// shrinking while the WM is handling an interactive drag causes
+	// configure fights and flicker; autoFitHeight does the final snap.
+	if nw != w.width || nh != w.height {
+		xproto.ConfigureWindow(w.conn, w.wid,
+			xproto.ConfigWindowWidth|xproto.ConfigWindowHeight,
+			[]uint32{uint32(nw), uint32(nh)})
+	}
 	w.blit(img)
+}
+
+func (w *x11Window) ensureBacking(ww, hh int) xproto.Pixmap {
+	if w.back != 0 && w.backW >= ww && w.backH >= hh {
+		return w.back
+	}
+	if w.back != 0 {
+		_ = xproto.FreePixmapChecked(w.conn, w.back).Check()
+		w.back = 0
+	}
+	pid, err := xproto.NewPixmapId(w.conn)
+	if err != nil {
+		return 0
+	}
+	if err := xproto.CreatePixmapChecked(w.conn, w.screen.RootDepth, pid,
+		xproto.Drawable(w.wid), uint16(ww), uint16(hh)).Check(); err != nil {
+		return 0
+	}
+	w.back, w.backW, w.backH = pid, ww, hh
+	return pid
 }
 
 func (w *x11Window) blit(img *image.RGBA) {
 	b := img.Bounds()
 	ww, hh := b.Dx(), b.Dy()
-	w.width, w.height = ww, hh
-	buf := make([]byte, ww*hh*4)
+	const bpp = 4
+	buf := make([]byte, ww*hh*bpp)
 	lsb := xproto.Setup(w.conn).ImageByteOrder == xproto.ImageOrderLSBFirst
 	off := 0
-	for y := b.Min.Y; y < b.Max.Y; y++ {
-		for x := b.Min.X; x < b.Max.X; x++ {
-			r, g, bl, _ := img.At(x, y).RGBA()
-			r8, g8, b8 := byte(r>>8), byte(g>>8), byte(bl>>8)
+	for y := 0; y < hh; y++ {
+		rowOff := (b.Min.Y - img.Rect.Min.Y + y) * img.Stride
+		src := img.Pix[rowOff+(b.Min.X-img.Rect.Min.X)*bpp:]
+		for x := 0; x < ww; x++ {
+			si := x * bpp
+			r8, g8, b8 := src[si], src[si+1], src[si+2]
 			if lsb {
 				buf[off] = b8
 				buf[off+1] = g8
 				buf[off+2] = r8
-				buf[off+3] = 0
+				buf[off+3] = 0xff
 			} else {
-				buf[off] = 0
+				buf[off] = 0xff
 				buf[off+1] = r8
 				buf[off+2] = g8
 				buf[off+3] = b8
 			}
-			off += 4
+			off += bpp
 		}
 	}
-	_ = xproto.PutImageChecked(w.conn, xproto.ImageFormatZPixmap,
-		xproto.Drawable(w.wid), w.gc, uint16(ww), uint16(hh),
-		0, 0, 0, w.screen.RootDepth, buf).Check()
+	// Draw into an off-screen pixmap and copy it to the window in one
+	// CopyArea request, so resize redraws never show half-uploaded bands.
+	dst := xproto.Drawable(w.wid)
+	if pid := w.ensureBacking(ww, hh); pid != 0 {
+		dst = xproto.Drawable(pid)
+	}
+	// The core X11 PutImage request length is a 16-bit count of 4-byte
+	// units (max ~256 KiB), so upload in horizontal bands instead.
+	const maxPutImage = 255 * 1024 // safely below the 65535*4 request-size cap
+	rowBytes := ww * bpp
+	maxRows := maxPutImage / rowBytes
+	if maxRows < 1 {
+		maxRows = 1
+	}
+	for y0 := 0; y0 < hh; y0 += maxRows {
+		rows := maxRows
+		if y0+rows > hh {
+			rows = hh - y0
+		}
+		start := y0 * rowBytes
+		end := start + rows*rowBytes
+		// Unchecked requests pipeline all bands without a round-trip per
+		// band; the single CopyArea below publishes the finished frame.
+		xproto.PutImage(w.conn, xproto.ImageFormatZPixmap, dst, w.gc,
+			uint16(ww), uint16(rows), 0, int16(y0), 0,
+			w.screen.RootDepth, buf[start:end])
+	}
+	if dst != xproto.Drawable(w.wid) {
+		xproto.CopyArea(w.conn, dst, xproto.Drawable(w.wid), w.gc,
+			0, 0, 0, 0, uint16(ww), uint16(hh))
+	}
 }
 
 func (w *x11Window) close() {
@@ -536,6 +735,10 @@ func (w *x11Window) close() {
 		done := make(chan struct{})
 		select {
 		case w.cmdCh <- func() {
+			if w.back != 0 {
+				_ = xproto.FreePixmapChecked(w.conn, w.back).Check()
+				w.back = 0
+			}
 			xproto.DestroyWindow(w.conn, w.wid)
 			w.conn.Sync()
 			close(done)

@@ -2,19 +2,25 @@
 // "Engine" control window (dashboard address, sync folder, config path,
 // debug checkbox, collapsible live log, Direct-link status).
 //
-// It is deliberately CGO-free and dependency-light:
+// All three desktop surfaces draw the same control window with the shared
+// Go renderer in render.go. The package is deliberately CGO-free:
 //
-//   - Windows: Win32 through golang.org/x/sys/windows (Shell_NotifyIcon,
-//     a normal window with standard child controls). The engine stays a
-//     single console-subsystem exe: when double-clicked it detects that
-//     it owns the only process attached to its console, hides that
-//     console window and switches to tray+window mode; launched from
-//     cmd/PowerShell the console stays and logging is unchanged.
+//   - Windows: Win32 through golang.org/x/sys/windows — a custom-drawn
+//     window (GDI blit of the shared RGBA frame) plus tray icon via
+//     Shell_NotifyIcon. The engine stays a single console-subsystem exe:
+//     when double-clicked it detects that it owns the only process
+//     attached to its console, hides that console window and switches to
+//     tray+window mode; launched from cmd/PowerShell the console stays
+//     and logging is unchanged.
 //   - Linux: an X11 window drawn directly over the X protocol (xgb +
 //     Go fonts; works under XWayland) and a tray icon via
 //     StatusNotifierItem + com.canonical.dbusmenu on the session bus.
-//   - macOS/other: not implemented yet — Start returns an error and the
-//     engine keeps its terminal/headless behavior.
+//   - macOS: an AppKit control window + menu-bar icon in a helper process
+//     (the engine re-executes itself as the helper so AppKit owns the
+//     process's real main thread), driven through purego + the Objective-C
+//     runtime. The engine and helper talk over a local Unix socket.
+//   - Other platforms: no desktop surface — Start returns an error and
+//     the engine keeps its terminal/headless behavior.
 //
 // The transfer dashboard is NOT part of this window; it stays in the
 // browser. The window is the local engine control surface only.
@@ -39,8 +45,13 @@ type Options struct {
 	SyncDir      string // may be empty when the sync folder is unavailable
 	ConfigPath   string
 	LogFile      string
-	Terminal     bool // started from an existing terminal/console
-	ShowWindow   bool // show the window at startup (desktop double-click / --gui)
+	ExePath      string // path of the running executable (for "SHARE EXE WITH KEY")
+	Terminal     bool   // started from an existing terminal/console
+	ShowWindow   bool   // show the window at startup (desktop double-click / --gui)
+
+	// GetGroupKey returns the device's current group key, used by the
+	// "SHARE EXE WITH KEY" button to name the shared copy.
+	GetGroupKey func() string
 
 	// GetDebug/SetDebug drive the Debug checkbox: the checkbox state
 	// is the live logx level; toggling it flips the logger and persists
@@ -74,7 +85,7 @@ func startDetached(cmd *exec.Cmd) error {
 func openExternal(target string) error {
 	switch runtime.GOOS {
 	case "windows":
-		return startDetached(exec.Command("cmd", "/c", "start", "", target))
+		return startDetached(hiddenCommand("cmd", "/c", "start", "", target))
 	case "darwin":
 		return startDetached(exec.Command("open", target))
 	default:

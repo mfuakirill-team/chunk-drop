@@ -5,9 +5,9 @@ real devices. ~30 minutes with two laptops + a phone. Tick as you go.
 
 ## Setup (5 min)
 
-- [x] Copy the right binary to each machine: `engine` (Linux),
-      `engine-windows-amd64.exe` (Windows). `bin/` after `make engine*`.
-- [x] First run on each machine: `engine keygen` → paste the same key
+- [x] Copy the right binary to each machine: `chunkdrop-linux-amd64` (Linux),
+      `chunkdrop-windows-amd64.exe` (Windows). `bin/` after `make engine*`.
+- [x] First run on each machine: `chunkdrop-linux-amd64 keygen` → paste the same key
       into every machine's `engine.toml` (`USAGE.md` §2.1).
 - [ ] Windows only: allow the firewall prompt for private networks.
 - [x] Both engines running → each dashboard's **LAN clients** card
@@ -109,7 +109,7 @@ connected the whole time. `USAGE.md` §6 explains the mechanism.
 Setup:
 
 - [ ] Linux: `sudo usermod -aG netdev $USER` (re-login) +
-      `sudo setcap cap_net_admin=ep ./engine`; `wpa_supplicant`
+      `sudo setcap cap_net_admin=ep ./chunkdrop-linux-amd64`; `wpa_supplicant`
       running with CONFIG_P2P (normal distro default); `ip` from
       iproute2 and ideally `dhcpcd` or `dhclient` in PATH. Dashboard
       card shows the state with a **detail line** at all times — never
@@ -174,19 +174,24 @@ builds.
 
 ## H. Desktop tray + control window (GUI start mode)
 
-Windows 10/11 and Linux Cinnamon/X11 are the primary targets; macOS is
-best-effort/not implemented yet and must keep terminal/browser behavior.
-`USAGE.md` §3.2 explains the expected behavior.
+Windows 10/11, Linux Cinnamon/X11 and macOS (Apple Silicon) are the
+desktop targets. The control window uses the same rendered layout on all
+three; `USAGE.md` §3.2 explains the expected behavior.
 
 Windows:
 
-- [ ] **Double-click** `engine-windows-amd64.exe` in Explorer → the console
+- [ ] **Double-click** `chunkdrop-windows-amd64.exe` in Explorer → the console
       window disappears immediately; a tray icon and the Engine control
-      window appear; no browser opens automatically.
+      window appear; the dashboard opens in the default browser.
 - [ ] The control window shows the dashboard URL (**Open** opens the browser,
       **Copy** copies to the clipboard), sync folder (**Open**), config path
       (**Open**), Debug checkbox, **Show logs** button (collapsed by default),
-      and a status line with version + Direct link state.
+      **SHARE EXE WITH KEY** button, and a status line with version + Direct
+      link state.
+- [ ] **SHARE EXE WITH KEY** → save dialog prefilled with
+      `chunk-drop-SHARE-<group-key>.exe`; saving creates that file in the
+      chosen directory; copying it to a clean machine and running it sets
+      the group key and offers to rename it to `chunkdrop-windows-amd64.exe`.
 - [ ] **X** hides the window to the tray (engine keeps running); clicking the
       tray icon reopens/focuses it.
 - [ ] Tray right-click menu: **Open window / Open dashboard / Open sync
@@ -220,12 +225,19 @@ Linux (Cinnamon/X11 at minimum, XWayland acceptable):
       no control window until chosen from the tray; console behavior
       unchanged.
 - [ ] `--gui` or double-click/file-manager launch (no TTY) → tray icon +
-      control window, no browser; Open/Copy/sync/config/Debug/Show logs/X-to-
-      tray/tray Quit behave as on Windows (Copy works by pasting into another
-      app via Ctrl+V).
+      control window + browser dashboard unless `--no-browser`;
+      Open/Copy/sync/config/Debug/Show logs/SHARE EXE WITH KEY/X-to-tray/tray
+      Quit behave as on Windows (Copy works by pasting into another app via
+      Ctrl+V). Saves a copy named `chunk-drop-SHARE-<group-key>`; running
+      that copy sets the group key and offers to rename itself to
+      `chunkdrop-linux-amd64`.
+- [ ] Tray right-click menu works (not an empty popup): **Open window / Open
+      dashboard / Open sync folder / Open config folder / Quit**; left click
+      opens/focuses the control window without crashing.
 - [ ] Control window layout is not clipped or squeezed at both collapsed and
-      logs-expanded sizes; resizing is locked; button hover/click hits the
-      right control.
+      logs-expanded sizes. The window is width-resizable, starts fitted to
+      the screen, wraps/stacks controls on narrow widths, and has no blank
+      area below the controls. Button click hits the right control.
 - [ ] Second launch focuses/shows the existing window and exits 0.
 - [ ] No StatusNotifierWatcher/tray host on the session bus (e.g. stop the
       tray applet/panel host) → the control window opens directly and still
@@ -234,8 +246,28 @@ Linux (Cinnamon/X11 at minimum, XWayland acceptable):
       behavior, no GUI/DBus errors in the way.
 - [ ] `engine.log` lives in `~/.config/chunkdrop/`, rotates 1 MiB × 3, and
       `--no-gui` still writes it.
-- [ ] macOS: launching still starts the terminal/browser engine (no error
-      dialog/crash from the missing desktop surface); Direct link card stays
+macOS (Apple Silicon; menu-bar icon + control window helper):
+
+- [ ] Terminal launch (`./chunkdrop-darwin-arm64`) → menu-bar icon + browser
+      opens (unless `--no-browser`), no control window at startup; console
+      output/exit/`Ctrl+C` unchanged.
+- [ ] `--gui` or Finder/double-click launch (no TTY) → menu-bar icon +
+      control window + browser dashboard unless `--no-browser`;
+      Open/Copy/sync/config/Debug/Show logs/SHARE EXE WITH KEY/close-to-menu
+      bar/Quit behave as on Windows (Copy works by pasting into another app
+      via Cmd+V). The save panel is prefilled with
+      `chunk-drop-SHARE-<group-key>`; running that copy sets the group key
+      and offers to rename itself to `chunkdrop-darwin-arm64`.
+- [ ] Menu-bar icon opens the menu: **Open window / Open dashboard / Open
+      sync folder / Open config folder / Quit**; tooltip is the dashboard
+      URL. **Quit** shuts the engine down and leaves no orphan helper process.
+- [ ] Control window layout is not clipped or squeezed at both collapsed and
+      logs-expanded sizes; it starts fitted to the screen, is width-resizable,
+      wraps/stacks controls on narrow widths, snaps the collapsed height back
+      to content, and logs expand/shrink on toggle. Button click hits the
+      right control.
+- [ ] Second launch focuses/shows the existing window and exits 0.
+- [ ] SSH launch stays headless/terminal; Direct link card stays
       `unsupported`.
 
 ---

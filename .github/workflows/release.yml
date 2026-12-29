@@ -39,21 +39,21 @@ jobs:
           cache-dependency-path: web/package-lock.json
 
       # One make invocation: the `web` prerequisite runs once, then all
-      # four cross-compiled engines are built. No plain `bin/engine` —
-      # it would duplicate engine-linux-amd64.
+      # four cross-compiled engines are built. No plain `bin/chunkdrop` —
+      # it would duplicate chunkdrop-linux-amd64.
       - name: Build engines (windows-amd64, linux-amd64, linux-arm64, darwin-arm64)
         run: make engine-win engine-linux engine-mac
 
       - name: SHA256 checksums
-        run: cd bin && sha256sum engine-windows-amd64.exe engine-linux-amd64 engine-linux-arm64 engine-darwin-arm64 > SHA256SUMS
+        run: cd bin && sha256sum chunkdrop-windows-amd64.exe chunkdrop-linux-amd64 chunkdrop-linux-arm64 chunkdrop-darwin-arm64 > SHA256SUMS
 
       - name: Upload binaries to the release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            bin/engine-windows-amd64.exe
-            bin/engine-linux-amd64
-            bin/engine-linux-arm64
-            bin/engine-darwin-arm64
+            bin/chunkdrop-windows-amd64.exe
+            bin/chunkdrop-linux-amd64
+            bin/chunkdrop-linux-arm64
+            bin/chunkdrop-darwin-arm64
             bin/SHA256SUMS
           fail_on_unmatched_files: true

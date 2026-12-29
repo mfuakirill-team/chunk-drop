@@ -33,9 +33,9 @@ Download a ready binary from the
 Or build it from this checkout (Go 1.27+ and Node 20.19+ once, for the web app):
 
 ```bash
-make engine-win       # → bin/engine-windows-amd64.exe
-make engine-linux     # → bin/engine-linux-amd64 + -arm64
-make engine-mac       # → bin/engine-darwin-arm64
+make engine-win       # → bin/chunkdrop-windows-amd64.exe
+make engine-linux     # → bin/chunkdrop-linux-amd64 + -arm64
+make engine-mac       # → bin/chunkdrop-darwin-arm64
 ```
 
 ### 2. Set the group key (once per machine)
@@ -44,7 +44,7 @@ Either set it **in the dashboard** once the engine runs (recommended —
 the engine writes `engine.toml` for you and rekeys live), or by hand:
 
 ```bash
-./bin/engine-linux-amd64 keygen          # prints a fresh key
+./bin/chunkdrop-linux-amd64 keygen          # prints a fresh key
 nano ~/.config/chunkdrop/engine.toml     # paste it → group_key = "…"
 ```
 
@@ -56,16 +56,23 @@ box).
 ### 3. Run it and send
 
 ```bash
-./bin/engine-linux-amd64      # terminal launch: tray icon + dashboard in browser
+./bin/chunkdrop-linux-amd64      # terminal launch: tray icon + dashboard in browser
 ```
 
-On Windows, **double-click** `engine-windows-amd64.exe`: it hides the console,
-sits in the tray and opens a small **Engine control window** (dashboard
-address, sync folder, config path, live Debug checkbox, collapsible logs).
-A terminal launch keeps the console and opens the dashboard in the browser
-unless you pass `--no-browser`; `--no-gui` disables tray/window entirely.
-Closing the window hides it to the tray; **Quit** in the tray menu exits.
-A second launch focuses the running window instead of starting another engine.
+On Windows, **double-click** `chunkdrop-windows-amd64.exe` (on Linux or
+macOS, double-click the binary in a file manager): it hides the console on
+Windows, sits in the tray (menu-bar icon on macOS), opens the dashboard in
+the default browser unless you pass `--no-browser`, and shows a small
+**Engine control window** (dashboard address, sync folder, config path,
+**SHARE EXE WITH KEY**, live Debug checkbox, collapsible logs). **SHARE EXE
+WITH KEY** saves a copy named `chunk-drop-SHARE-<group-key>[.exe]`; running
+that copy initializes the group key on another machine and offers to rename
+itself to the normal platform name (`chunkdrop-windows-amd64.exe` /
+`chunkdrop-linux-amd64` / `chunkdrop-darwin-arm64`). A terminal launch keeps
+the console and opens the dashboard in the browser unless you pass
+`--no-browser`; `--no-gui` disables tray/window entirely. Closing the window
+hides it to the tray/menu-bar icon; **Quit** in the tray menu exits. A second
+launch focuses the running window instead of starting another engine.
 Details: `docs/USAGE.md` §3.2.
 
 The engine prints the dashboard URL (`http://<lan-ip>:8090/`):

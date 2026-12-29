@@ -86,6 +86,9 @@ func TestTrayDBusSurface(t *testing.T) {
 	if err := props["IconPixmap"].Store(&icons); err != nil || len(icons) != 1 || icons[0].Width != 64 {
 		t.Fatalf("IconPixmap store: %v (icons %+v)", err, icons)
 	}
+	if got := props["WindowId"].Signature().String(); got != "i" {
+		t.Fatalf("WindowId signature = %s, want i", got)
+	}
 	var wid int32
 	if err := props["WindowId"].Store(&wid); err != nil || wid != 0 {
 		t.Fatalf("WindowId store: %v (%d)", err, wid)
@@ -130,6 +133,35 @@ func TestTrayDBusSurface(t *testing.T) {
 		}
 	}
 
+	// Cinnamon requests only type/children-display in GetLayout, then
+	// fetches labels via GetGroupProperties (wire type a(ia{sv})).
+	var groups []menuGroupProps
+	if err := menuObj.Call(menuIface+".GetGroupProperties", 0,
+		[]int32{menuOpenWindow, menuQuit}, []string{"label", "enabled"}).
+		Store(&groups); err != nil {
+		t.Fatalf("GetGroupProperties: %v", err)
+	}
+	if len(groups) != 2 {
+		t.Fatalf("GetGroupProperties returned %d groups, want 2", len(groups))
+	}
+	var gotLabel string
+	if err := groups[1].Properties["label"].Store(&gotLabel); err != nil || gotLabel != "Quit" {
+		t.Fatalf("Quit label = %q, %v", gotLabel, err)
+	}
+	if err := menuObj.Call(menuIface+".GetLayout", 0, int32(0), int32(-1),
+		[]string{"type", "children-display"}).Store(&revision, &layout); err != nil {
+		t.Fatalf("GetLayout filtered: %v", err)
+	}
+
+	// Opening the menu must ask the host to fetch a fresh layout.
+	var needUpdate bool
+	if err := menuObj.Call(menuIface+".AboutToShow", 0, int32(0)).Store(&needUpdate); err != nil {
+		t.Fatalf("AboutToShow: %v", err)
+	}
+	if !needUpdate {
+		t.Fatal("AboutToShow reported no update; first right-click can show an empty menu")
+	}
+
 	var xmlMenu string
 	if err := menuObj.Call("org.freedesktop.DBus.Introspectable.Introspect", 0).Store(&xmlMenu); err != nil {
 		t.Fatalf("introspect menu: %v", err)
@@ -149,6 +181,34 @@ func TestTrayDBusSurface(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("Activate did not post Show to the UI loop")
+	}
+
+	// libdbusmenu delivers clicks in batches through EventGroup; the UI
+	// loop must receive the action and the reply must contain one error
+	// code per event.
+	type menuEvent struct {
+		ID      int32
+		EventID string
+		Data    dbus.Variant
+		Time    uint32
+	}
+	var idErrors []int32
+	err = menuObj.Call(menuIface+".EventGroup", 0, []menuEvent{
+		{ID: menuOpenDashboard, EventID: "clicked", Data: dbus.MakeVariant("")},
+	}).Store(&idErrors)
+	if err != nil {
+		t.Fatalf("EventGroup: %v", err)
+	}
+	if len(idErrors) != 1 || idErrors[0] != 0 {
+		t.Fatalf("EventGroup idErrors = %v, want [0]", idErrors)
+	}
+	select {
+	case fn := <-win.cmdCh:
+		if fn == nil {
+			t.Fatal("nil UI command from EventGroup")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("EventGroup click did not post action to the UI loop")
 	}
 
 	// Clicking Quit fires OnQuit.

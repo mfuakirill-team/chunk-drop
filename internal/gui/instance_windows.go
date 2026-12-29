@@ -83,8 +83,12 @@ func Acquire() (*Instance, error) {
 		// creating its window; retry briefly.
 		for n := 0; n < 25; n++ {
 			if hwnd := findMainWindow(); hwnd != 0 {
-				showWindow(hwnd, swRestore)
-				_, _, _ = procSetForegroundWindow.Call(hwnd)
+				// Ask the owning UI thread to show itself: a cross-process
+				// ShowWindow would not update its visible state or repaint.
+				if r, _, _ := procPostMessageW.Call(hwnd, wmAppShow, 0, 0); r == 0 {
+					showWindow(hwnd, swRestore)
+					_, _, _ = procSetForegroundWindow.Call(hwnd)
+				}
 				break
 			}
 			time.Sleep(50 * time.Millisecond)

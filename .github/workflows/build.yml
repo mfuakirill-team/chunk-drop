@@ -49,8 +49,8 @@ jobs:
           cache-dependency-path: web/package-lock.json
 
       # One make invocation: the `web` prerequisite runs once, then all
-      # four cross-compiled engines are built. No plain `bin/engine` —
-      # it would duplicate engine-linux-amd64. Tests run AFTER the
+      # four cross-compiled engines are built. No plain `bin/chunkdrop` —
+      # it would duplicate chunkdrop-linux-amd64. Tests run AFTER the
       # build: internal/webdist embeds all:dist, which exists only
       # once `make web` has run (fresh checkout has no dist dir).
       - name: Build engines (windows-amd64, linux-amd64, linux-arm64, darwin-arm64)
@@ -60,7 +60,7 @@ jobs:
         run: go test ./... -count=1
 
       - name: SHA256 checksums
-        run: cd bin && sha256sum engine-windows-amd64.exe engine-linux-amd64 engine-linux-arm64 engine-darwin-arm64 > SHA256SUMS
+        run: cd bin && sha256sum chunkdrop-windows-amd64.exe chunkdrop-linux-amd64 chunkdrop-linux-arm64 chunkdrop-darwin-arm64 > SHA256SUMS
 
       # Raw binaries, as-is (GitHub only serves unzipped files as
       # Release assets): every main/manual build replaces the rolling
@@ -78,4 +78,4 @@ jobs:
             --prerelease \
             --title "Dev build — latest main" \
             --notes "Raw engine binaries built from the latest main (${GITHUB_SHA}). Not a stable release — use the tagged v* releases." \
-            bin/engine-windows-amd64.exe bin/engine-linux-amd64 bin/engine-linux-arm64 bin/engine-darwin-arm64 bin/SHA256SUMS
+            bin/chunkdrop-windows-amd64.exe bin/chunkdrop-linux-amd64 bin/chunkdrop-linux-arm64 bin/chunkdrop-darwin-arm64 bin/SHA256SUMS

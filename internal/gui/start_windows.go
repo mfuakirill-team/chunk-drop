@@ -4,6 +4,7 @@ package gui
 
 import (
 	"fmt"
+	"image"
 	"runtime"
 	"strings"
 	"sync"
@@ -16,52 +17,37 @@ import (
 const (
 	windowClassName = "ChunkDropEngineWindow"
 
-	winClientW     = 660
-	winClientCollH = 342
-	winClientExpH  = 596
-
 	wsOverlapped  = 0x00000000
 	wsCaption     = 0x00C00000
 	wsSysMenu     = 0x00080000
 	wsMinimizeBox = 0x00020000
+	wsThickFrame  = 0x00040000
 	wsVisible     = 0x10000000
 	wsChild       = 0x40000000
 	wsClipSibling = 0x04000000
-	wsVScroll     = 0x00200000
-	wsBorder      = 0x00800000
-
-	esMultiline   = 0x0004
-	esAutoVScroll = 0x0040
-	esAutoHScroll = 0x0080
-	esReadOnly    = 0x0800
-
-	bsPushButton   = 0x0000
-	bsAutoCheckBox = 0x0003
 
 	swHide    = 0
 	swShow    = 5
 	swRestore = 9
 
-	wmClose    = 0x0010
-	wmDestroy  = 0x0002
-	wmCommand  = 0x0111
-	wmTimer    = 0x0113
-	wmSetFont  = 0x0030
-	wmNull     = 0x0000
-	wmVScroll  = 0x0115
-	bmGetCheck = 0x00F0
-	bmSetCheck = 0x00F1
-	emSetSel   = 0x00B1
-	wmCopy     = 0x0301
+	wmDestroy       = 0x0002
+	wmSize          = 0x0005
+	wmPaint         = 0x000F
+	wmClose         = 0x0010
+	wmEraseBkgnd    = 0x0014
+	wmGetMinMaxInfo = 0x0024
+	wmTimer         = 0x0113
+	wmLButtonDown   = 0x0201
+	wmExitSizeMove  = 0x0232
+	wmLButtonUp     = 0x0202
+	wmLButtonDbl    = 0x0203
+	wmRButtonUp     = 0x0205
+	wmContextMenu   = 0x007B
+	wmNull          = 0x0000
 
 	wmAppShow  = 0x800A
 	wmAppClose = 0x800B
 	wmTrayMsg  = 0x8001
-
-	wmLButtonUp   = 0x0202
-	wmLButtonDbl  = 0x0203
-	wmRButtonUp   = 0x0205
-	wmContextMenu = 0x007B
 
 	nifMessage = 0x00000001
 	nifIcon    = 0x00000002
@@ -81,22 +67,8 @@ const (
 	menuCmdOpenConfig    = 2004
 	menuCmdQuit          = 2005
 
-	ctlStatus      = 1001
-	ctlDashLabel   = 1002
-	ctlDashEdit    = 1003
-	ctlOpenDash    = 1004
-	ctlCopyDash    = 1005
-	ctlSyncLabel   = 1006
-	ctlSyncEdit    = 1007
-	ctlOpenSync    = 1008
-	ctlConfigLabel = 1009
-	ctlConfigEdit  = 1010
-	ctlOpenConfig  = 1011
-	ctlDebug       = 1012
-	ctlDebugHint   = 1013
-	ctlLogsBtn     = 1014
-	ctlLogPath     = 1015
-	ctlLogsEdit    = 1016
+	gmemMoveable  = 0x0002
+	cfUnicodeText = 13
 )
 
 var (
@@ -114,7 +86,6 @@ var (
 	procShowWindow          = modUser32.NewProc("ShowWindow")
 	procUpdateWindow        = modUser32.NewProc("UpdateWindow")
 	procDestroyWindow       = modUser32.NewProc("DestroyWindow")
-	procSetWindowTextW      = modUser32.NewProc("SetWindowTextW")
 	procMoveWindow          = modUser32.NewProc("MoveWindow")
 	procSendMessageW        = modUser32.NewProc("SendMessageW")
 	procLoadCursorW         = modUser32.NewProc("LoadCursorW")
@@ -133,7 +104,20 @@ var (
 	procGetSystemMetrics    = modUser32.NewProc("GetSystemMetrics")
 	procAdjustWindowRectEx  = modUser32.NewProc("AdjustWindowRectEx")
 	procGetWindowRect       = modUser32.NewProc("GetWindowRect")
-	procGetStockObject      = modGdi32.NewProc("GetStockObject")
+	procBeginPaint          = modUser32.NewProc("BeginPaint")
+	procEndPaint            = modUser32.NewProc("EndPaint")
+	procInvalidateRect      = modUser32.NewProc("InvalidateRect")
+	procOpenClipboard       = modUser32.NewProc("OpenClipboard")
+	procEmptyClipboard      = modUser32.NewProc("EmptyClipboard")
+	procSetClipboardData    = modUser32.NewProc("SetClipboardData")
+	procCloseClipboard      = modUser32.NewProc("CloseClipboard")
+	procSetDIBitsToDevice   = modGdi32.NewProc("SetDIBitsToDevice")
+	procCreateSolidBrush    = modGdi32.NewProc("CreateSolidBrush")
+	procDeleteObject        = modGdi32.NewProc("DeleteObject")
+	procGlobalAlloc         = modKernel32.NewProc("GlobalAlloc")
+	procGlobalLock          = modKernel32.NewProc("GlobalLock")
+	procGlobalUnlock        = modKernel32.NewProc("GlobalUnlock")
+	procGlobalFree          = modKernel32.NewProc("GlobalFree")
 	procShellNotifyIconW    = modShell32.NewProc("Shell_NotifyIconW")
 
 	procGetModuleHandleW = modKernel32.NewProc("GetModuleHandleW")
@@ -164,6 +148,38 @@ type winPoint struct {
 	X, Y int32
 }
 
+type minMaxInfo struct {
+	PtReserved    winPoint
+	PtMaxSize     winPoint
+	PtMaxPosition winPoint
+	PtMinTrack    winPoint
+	PtMaxTrack    winPoint
+}
+
+type paintStruct struct {
+	Hdc             uintptr
+	RcPaint         winRect
+	FErase          int32
+	RcPaintReserved winRect
+	FRestore        int32
+	FIncUpdate      int32
+	RGBReserved     [32]byte
+}
+
+type bitmapInfoHeader struct {
+	BiSize          uint32
+	BiWidth         int32
+	BiHeight        int32
+	BiPlanes        uint16
+	BiBitCount      uint16
+	BiCompression   uint32
+	BiSizeImage     uint32
+	BiXPelsPerMeter int32
+	BiYPelsPerMeter int32
+	BiClrUsed       uint32
+	BiClrImportant  uint32
+}
+
 type msgStruct struct {
 	Hwnd    uintptr
 	Message uint32
@@ -192,17 +208,26 @@ type notifyIconData struct {
 }
 
 type winApp struct {
-	opts    Options
-	hwnd    uintptr
-	icon    uintptr
-	font    uintptr
-	style   uint32
-	inst    uintptr
-	ready   chan error
-	closed  chan struct{}
-	closeOn sync.Once
+	opts     Options
+	hwnd     uintptr
+	icon     uintptr
+	brush    uintptr
+	style    uint32
+	inst     uintptr
+	ready    chan error
+	closed   chan struct{}
+	closeOn  sync.Once
+	renderer *uiRenderer
 
-	controls  map[int]uintptr
+	frame  *image.RGBA
+	zones  []zone
+	dib    []byte
+	dibW   int
+	dibH   int
+	width  int
+	height int
+	minH   int
+
 	logsOpen  bool
 	visible   bool
 	trayAdded bool
@@ -210,9 +235,7 @@ type winApp struct {
 
 	statusMsg   string
 	statusUntil time.Time
-	lastStatus  string
-	lastLogs    string
-	lastDebug   bool
+	lastKey     string
 
 	mu          sync.Mutex
 	pendingShow bool
@@ -226,10 +249,9 @@ type App struct{ a *winApp }
 // available the window itself is shown instead.
 func Start(opts Options) (*App, error) {
 	a := &winApp{
-		opts:     opts,
-		ready:    make(chan error, 1),
-		closed:   make(chan struct{}),
-		controls: make(map[int]uintptr),
+		opts:   opts,
+		ready:  make(chan error, 1),
+		closed: make(chan struct{}),
 	}
 	go a.threadMain()
 	if err := <-a.ready; err != nil {
@@ -273,6 +295,9 @@ func (a *winApp) Close() {
 		case <-a.closed:
 		case <-time.After(2 * time.Second):
 		}
+		if a.renderer != nil {
+			a.renderer.close()
+		}
 	})
 }
 
@@ -301,18 +326,6 @@ func showWindow(hwnd uintptr, cmd int32) {
 	_, _, _ = procShowWindow.Call(hwnd, uintptr(cmd))
 }
 
-func setWindowText(hwnd uintptr, text string) {
-	if hwnd == 0 {
-		return
-	}
-	p, err := windows.UTF16PtrFromString(text)
-	if err != nil {
-		return
-	}
-	_, _, _ = procSetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(p)))
-	runtime.KeepAlive(p)
-}
-
 func (a *winApp) loadIcon() uintptr {
 	if len(iconPNG) > 0 {
 		h, _, _ := procCreateIconFromRes.Call(uintptr(unsafe.Pointer(&iconPNG[0])),
@@ -325,11 +338,42 @@ func (a *winApp) loadIcon() uintptr {
 	return h
 }
 
+func (a *winApp) uiState() uiRenderState {
+	var lines []string
+	if a.logsOpen {
+		lines = logLines()
+	}
+	return uiRenderState{
+		opts:      &a.opts,
+		logsOpen:  a.logsOpen,
+		logs:      lines,
+		debugOn:   a.opts.debugEnabled(),
+		statusMsg: a.statusMsg,
+		now:       time.Now(),
+	}
+}
+
+func (a *winApp) stateKey(st uiRenderState) string {
+	state, detail := "", ""
+	if a.opts.LinkStatus != nil {
+		state, detail = a.opts.LinkStatus()
+	}
+	return fmt.Sprintf("%d|%d|%v|%v|%s|%s|%s|%s",
+		a.width, a.height, st.logsOpen, st.debugOn, st.statusMsg,
+		state, detail, strings.Join(st.logs, "\n"))
+}
+
 func (a *winApp) create() error {
+	renderer, err := newUIRenderer()
+	if err != nil {
+		return fmt.Errorf("fonts: %w", err)
+	}
+	a.renderer = renderer
+
 	a.inst, _, _ = procGetModuleHandleW.Call(0)
-	a.font, _, _ = procGetStockObject.Call(17) // DEFAULT_GUI_FONT
 	a.icon = a.loadIcon()
 	cursor, _, _ := procLoadCursorW.Call(0, 32512) // IDC_ARROW
+	a.brush, _, _ = procCreateSolidBrush.Call(0x00fbf6f4)
 
 	clsName, _ := windows.UTF16PtrFromString(windowClassName)
 	wc := wndClassExW{
@@ -338,7 +382,7 @@ func (a *winApp) create() error {
 		HInstance:     a.inst,
 		HIcon:         a.icon,
 		HCursor:       cursor,
-		HbrBackground: 16, // COLOR_BTNFACE + 1
+		HbrBackground: a.brush,
 		LpszClassName: clsName,
 		HIconSm:       a.icon,
 	}
@@ -348,10 +392,18 @@ func (a *winApp) create() error {
 		return fmt.Errorf("RegisterClassExW: %v", regErr)
 	}
 
-	a.style = wsOverlapped | wsCaption | wsSysMenu | wsMinimizeBox | wsClipSibling
-	ow, oh := a.outerSize(winClientCollH)
+	a.style = wsOverlapped | wsCaption | wsSysMenu | wsMinimizeBox | wsThickFrame | wsClipSibling
 	screenW, _, _ := procGetSystemMetrics.Call(0)
 	screenH, _, _ := procGetSystemMetrics.Call(1)
+
+	a.width = initialWindowWidth(int(screenW))
+	initial, zones, minH := a.renderer.draw(a.uiState(), a.width, 0)
+	a.minH = minH
+	a.width = initial.Bounds().Dx()
+	a.height = initial.Bounds().Dy()
+	a.setFrame(initial, zones)
+
+	ow, oh := a.outerSize(a.width, a.height)
 	x := (int(screenW) - ow) / 2
 	y := (int(screenH) - oh) / 2
 	if x < 0 {
@@ -375,10 +427,6 @@ func (a *winApp) create() error {
 	}
 	a.hwnd = hwnd
 	activeWin = a
-
-	if err := a.createControls(); err != nil {
-		return err
-	}
 
 	nid := notifyIconData{
 		CbSize:           uint32(unsafe.Sizeof(notifyIconData{})),
@@ -413,157 +461,228 @@ func (a *winApp) create() error {
 	return nil
 }
 
-func (a *winApp) outerSize(clientH int) (int, int) {
-	rc := winRect{Left: 0, Top: 0, Right: winClientW, Bottom: int32(clientH)}
+func (a *winApp) outerSize(clientW, clientH int) (int, int) {
+	rc := winRect{Left: 0, Top: 0, Right: int32(clientW), Bottom: int32(clientH)}
 	ok, _, _ := procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&rc)), uintptr(a.style), 0, 0)
 	runtime.KeepAlive(&rc)
 	if ok == 0 {
-		return winClientW + 16, clientH + 39
+		return clientW + 16, clientH + 39
 	}
 	return int(rc.Right - rc.Left), int(rc.Bottom - rc.Top)
 }
 
-func (a *winApp) createControl(class, text string, style uint32, x, y, w, h, id int) uintptr {
-	cls, _ := windows.UTF16PtrFromString(class)
-	txt, _ := windows.UTF16PtrFromString(text)
-	r, _, _ := procCreateWindowExW.Call(
-		0,
-		uintptr(unsafe.Pointer(cls)),
-		uintptr(unsafe.Pointer(txt)),
-		uintptr(style|wsChild|wsVisible),
-		uintptr(x), uintptr(y), uintptr(w), uintptr(h),
-		a.hwnd, uintptr(id), a.inst, 0)
-	runtime.KeepAlive(cls)
-	runtime.KeepAlive(txt)
-	if r != 0 && a.font != 0 {
-		_, _, _ = procSendMessageW.Call(r, wmSetFont, a.font, 1)
+func (a *winApp) resizeClient(w, h int) {
+	if w < winMinW {
+		w = winMinW
 	}
-	a.controls[id] = r
-	return r
+	if h < 1 {
+		h = 1
+	}
+	ow, oh := a.outerSize(w, h)
+	var rc winRect
+	_, _, _ = procGetWindowRect.Call(a.hwnd, uintptr(unsafe.Pointer(&rc)))
+	runtime.KeepAlive(&rc)
+	_, _, _ = procMoveWindow.Call(a.hwnd,
+		uintptr(rc.Left), uintptr(rc.Top), uintptr(ow), uintptr(oh), 1)
 }
 
-func (a *winApp) createControls() error {
-	const (
-		sStatic = 0
-		sEdit   = esReadOnly | esAutoHScroll | wsBorder
-		sButton = bsPushButton
-	)
-	a.createControl("STATIC", "ChunkDrop Engine", sStatic, 18, 14, 624, 22, ctlStatus)
-	a.createControl("STATIC", "DASHBOARD", sStatic, 18, 48, 300, 16, ctlDashLabel)
-	a.createControl("EDIT", a.opts.DashboardURL, sEdit, 18, 68, 436, 24, ctlDashEdit)
-	a.createControl("BUTTON", "Open", sButton, 462, 66, 78, 26, ctlOpenDash)
-	a.createControl("BUTTON", "Copy", sButton, 548, 66, 94, 26, ctlCopyDash)
-
-	a.createControl("STATIC", "SYNC FOLDER", sStatic, 18, 108, 300, 16, ctlSyncLabel)
-	syncDir := a.opts.SyncDir
-	if syncDir == "" {
-		syncDir = "unavailable"
+func (a *winApp) setFrame(img *image.RGBA, zones []zone) {
+	if img == nil {
+		return
 	}
-	a.createControl("EDIT", syncDir, sEdit, 18, 128, 514, 24, ctlSyncEdit)
-	a.createControl("BUTTON", "Open", sButton, 540, 126, 102, 26, ctlOpenSync)
-
-	a.createControl("STATIC", "CONFIG FILE", sStatic, 18, 168, 300, 16, ctlConfigLabel)
-	a.createControl("EDIT", a.opts.ConfigPath, sEdit, 18, 188, 514, 24, ctlConfigEdit)
-	a.createControl("BUTTON", "Open", sButton, 540, 186, 102, 26, ctlOpenConfig)
-
-	a.createControl("BUTTON", "Debug mode (verbose logs)", bsAutoCheckBox, 18, 224, 360, 20, ctlDebug)
-	a.createControl("STATIC", "applies immediately — no restart; saved to engine.toml", sStatic, 38, 246, 420, 16, ctlDebugHint)
-
-	a.createControl("BUTTON", "Show logs", sButton, 18, 278, 126, 28, ctlLogsBtn)
-	logPath := a.opts.LogFile
-	if logPath == "" {
-		logPath = "(log file unavailable)"
+	a.frame = img
+	a.zones = zones
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		a.dib = nil
+		a.dibW, a.dibH = 0, 0
+		return
 	}
-	a.createControl("STATIC", "log file: "+logPath, sStatic, 156, 284, 486, 18, ctlLogPath)
-
-	logsStyle := uint32(esMultiline | esAutoVScroll | esReadOnly | wsBorder | wsVScroll)
-	a.createControl("EDIT", "", logsStyle, 18, 314, 624, 240, ctlLogsEdit)
-	if !a.logsOpen {
-		showWindow(a.controls[ctlLogsEdit], swHide)
+	dib := make([]byte, w*h*4)
+	for y := 0; y < h; y++ {
+		src := img.Pix[y*img.Stride:]
+		dst := dib[y*w*4:]
+		for x := 0; x < w; x++ {
+			si := x * 4
+			di := x * 4
+			dst[di] = src[si+2]
+			dst[di+1] = src[si+1]
+			dst[di+2] = src[si]
+			dst[di+3] = 0xff
+		}
 	}
-	if a.controls[ctlStatus] == 0 || a.controls[ctlLogsEdit] == 0 {
-		return fmt.Errorf("failed to create window controls")
-	}
-	return nil
+	a.dib = dib
+	a.dibW, a.dibH = w, h
 }
 
-func (a *winApp) toast(msg string) {
-	a.statusMsg = msg
-	a.statusUntil = time.Now().Add(4 * time.Second)
-	a.refresh(true)
+func (a *winApp) paint(hdc uintptr) {
+	if len(a.dib) == 0 || a.dibW <= 0 || a.dibH <= 0 {
+		return
+	}
+	bmi := bitmapInfoHeader{
+		BiSize:        40,
+		BiWidth:       int32(a.dibW),
+		BiHeight:      -int32(a.dibH), // top-down DIB
+		BiPlanes:      1,
+		BiBitCount:    32,
+		BiCompression: 0, // BI_RGB
+	}
+	_, _, _ = procSetDIBitsToDevice.Call(hdc,
+		0, 0, uintptr(a.dibW), uintptr(a.dibH),
+		0, 0, 0, uintptr(a.dibH),
+		uintptr(unsafe.Pointer(&a.dib[0])),
+		uintptr(unsafe.Pointer(&bmi)), 0)
+	runtime.KeepAlive(a.dib)
+	runtime.KeepAlive(&bmi)
 }
 
 func (a *winApp) refresh(force bool) {
 	if a.hwnd == 0 || !a.visible {
 		return
 	}
-	ver := strings.TrimSpace(a.opts.Version)
-	if ver == "" {
-		ver = "M1"
+	if a.statusMsg != "" && !a.statusUntil.IsZero() && time.Now().After(a.statusUntil) {
+		a.statusMsg = ""
+		a.statusUntil = time.Time{}
+		force = true
 	}
-	status := "ChunkDrop engine " + ver
-	if ls := a.opts.linkStatus(); ls != "" {
-		status += "   ·   Direct link: " + ls
+	st := a.uiState()
+	key := a.stateKey(st)
+	if !force && key == a.lastKey {
+		return
 	}
-	if a.statusMsg != "" {
-		if time.Now().Before(a.statusUntil) {
-			status += "   ·   " + a.statusMsg
-		} else {
-			a.statusMsg = ""
-		}
+	a.lastKey = key
+	img, zones, minH := a.renderer.draw(st, a.width, a.height)
+	a.setFrame(img, zones)
+	if minH != a.minH {
+		a.minH = minH
 	}
-	if force || status != a.lastStatus {
-		setWindowText(a.controls[ctlStatus], status)
-		a.lastStatus = status
+	b := img.Bounds()
+	if b.Dx() != a.width || b.Dy() != a.height {
+		a.width, a.height = b.Dx(), b.Dy()
+		a.resizeClient(a.width, a.height)
 	}
+	_, _, _ = procInvalidateRect.Call(a.hwnd, 0, 0)
+	_, _, _ = procUpdateWindow.Call(a.hwnd)
+}
 
-	dbg := a.opts.debugEnabled()
-	if force || dbg != a.lastDebug {
-		check := uintptr(0)
-		if dbg {
-			check = 1
-		}
-		_, _, _ = procSendMessageW.Call(a.controls[ctlDebug], bmSetCheck, check, 0)
-		a.lastDebug = dbg
+func (a *winApp) autoFitHeight() {
+	if !a.visible {
+		return
 	}
-
+	plan := a.renderer.layout(a.uiState(), a.width, a.height)
+	a.minH = plan.minH
+	target := plan.minH
 	if a.logsOpen {
-		lines := logLines()
-		if len(lines) > 14 {
-			lines = lines[len(lines)-14:]
+		if a.height >= target {
+			return
 		}
-		txt := strings.Join(lines, "\r\n")
-		if force || txt != a.lastLogs {
-			edit := a.controls[ctlLogsEdit]
-			setWindowText(edit, txt)
-			_, _, _ = procSendMessageW.Call(edit, wmVScroll, 7, 0) // SB_BOTTOM
-			a.lastLogs = txt
-		}
+	} else if a.height == target {
+		return
 	}
+	a.height = target
+	a.resizeClient(a.width, target)
+	a.refresh(true)
 }
 
 func (a *winApp) toggleLogs() {
 	a.logsOpen = !a.logsOpen
-	edit := a.controls[ctlLogsEdit]
+	a.lastKey = ""
+	plan := a.renderer.layout(a.uiState(), a.width, 0)
+	a.minH = plan.minH
+	targetH := plan.minH
 	if a.logsOpen {
-		setWindowText(a.controls[ctlLogsBtn], "Hide logs")
-		showWindow(edit, swShow)
-		a.lastLogs = "\x00force"
-	} else {
-		setWindowText(a.controls[ctlLogsBtn], "Show logs")
-		showWindow(edit, swHide)
+		targetH = plan.height
+		screenH, _, _ := procGetSystemMetrics.Call(1)
+		if maxH := int(screenH) - 80; maxH > 0 && targetH > maxH {
+			if maxH < plan.minH {
+				maxH = plan.minH
+			}
+			targetH = maxH
+		}
+		if a.height >= targetH {
+			targetH = a.height
+		}
 	}
-	clientH := winClientCollH
-	if a.logsOpen {
-		clientH = winClientExpH
+	if targetH != a.height {
+		a.width = plan.width
+		a.height = targetH
+		a.resizeClient(a.width, a.height)
 	}
-	ow, oh := a.outerSize(clientH)
-	var rc winRect
-	_, _, _ = procGetWindowRect.Call(a.hwnd, uintptr(unsafe.Pointer(&rc)))
-	runtime.KeepAlive(&rc)
-	_, _, _ = procMoveWindow.Call(a.hwnd,
-		uintptr(rc.Left), uintptr(rc.Top), uintptr(ow), uintptr(oh), 1)
 	a.refresh(true)
+}
+
+func (a *winApp) setClipboard(text string) bool {
+	if a.hwnd == 0 {
+		return false
+	}
+	utf, err := windows.UTF16FromString(text)
+	if err != nil {
+		return false
+	}
+	if r, _, _ := procOpenClipboard.Call(a.hwnd); r == 0 {
+		return false
+	}
+	defer func() { _, _, _ = procCloseClipboard.Call() }()
+	_, _, _ = procEmptyClipboard.Call()
+	h, _, _ := procGlobalAlloc.Call(gmemMoveable, uintptr(len(utf)*2))
+	if h == 0 {
+		return false
+	}
+	p, _, _ := procGlobalLock.Call(h)
+	if p == 0 {
+		_, _, _ = procGlobalFree.Call(h)
+		return false
+	}
+	ptr := *(*unsafe.Pointer)(unsafe.Pointer(&p))
+	dst := unsafe.Slice((*uint16)(ptr), len(utf))
+	copy(dst, utf)
+	_, _, _ = procGlobalUnlock.Call(h)
+	runtime.KeepAlive(utf)
+	if r, _, _ := procSetClipboardData.Call(cfUnicodeText, h); r == 0 {
+		_, _, _ = procGlobalFree.Call(h)
+		return false
+	}
+	return true
+}
+
+func (a *winApp) toast(msg string) {
+	a.statusMsg = msg
+	a.statusUntil = time.Now().Add(4 * time.Second)
+	a.lastKey = ""
+	a.refresh(true)
+}
+
+func (a *winApp) dispatch(act action) {
+	switch act {
+	case actOpenDashboard:
+		a.openDashboard()
+	case actCopyDashboard:
+		if a.setClipboard(a.opts.DashboardURL) {
+			a.toast("copied dashboard address")
+		} else {
+			a.toast("copy failed: clipboard unavailable")
+		}
+	case actOpenSync:
+		a.openSync()
+	case actOpenConfig:
+		a.openConfig()
+	case actToggleDebug:
+		on := !a.opts.debugEnabled()
+		if err := a.opts.setDebug(on); err != nil {
+			a.toast("debug toggle failed: " + err.Error())
+		} else if on {
+			a.toast("debug mode on (live; saved)")
+		} else {
+			a.toast("debug mode off (live; saved)")
+		}
+		a.lastKey = ""
+		a.refresh(true)
+	case actToggleLogs:
+		a.toggleLogs()
+	case actShareExe:
+		a.shareExe()
+	}
 }
 
 func (a *winApp) openDashboard() {
@@ -590,55 +709,16 @@ func (a *winApp) openConfig() {
 	}
 }
 
-func (a *winApp) copyDashboard() {
-	edit := a.controls[ctlDashEdit]
-	if edit == 0 {
-		a.toast("copy failed: dashboard field unavailable")
-		return
-	}
-	// Select the whole read-only URL field and let the edit control
-	// place it on the clipboard (WM_COPY) — no manual HGLOBALs.
-	_, _, _ = procSendMessageW.Call(edit, emSetSel, 0, 0xFFFFFFFF)
-	_, _, _ = procSendMessageW.Call(edit, wmCopy, 0, 0)
-	a.toast("copied dashboard address")
-}
-
-func (a *winApp) onCommand(id int) {
-	switch id {
-	case ctlOpenDash:
-		a.openDashboard()
-	case ctlCopyDash:
-		a.copyDashboard()
-	case ctlOpenSync:
-		a.openSync()
-	case ctlOpenConfig:
-		a.openConfig()
-	case ctlDebug:
-		checked, _, _ := procSendMessageW.Call(a.controls[ctlDebug], bmGetCheck, 0, 0)
-		on := checked == 1
-		if err := a.opts.setDebug(on); err != nil {
-			a.toast("debug toggle failed: " + err.Error())
-			a.refresh(true)
-		} else if on {
-			a.toast("debug mode on (live; saved)")
-		} else {
-			a.toast("debug mode off (live; saved)")
-		}
-	case ctlLogsBtn:
-		a.toggleLogs()
-	}
-}
-
 func (a *winApp) onMenuCommand(id int) {
 	switch id {
 	case menuCmdOpenWindow:
 		a.showLocal()
 	case menuCmdOpenDashboard:
-		go a.openDashboard()
+		a.openDashboard()
 	case menuCmdOpenSync:
-		go a.openSync()
+		a.openSync()
 	case menuCmdOpenConfig:
-		go a.openConfig()
+		a.openConfig()
 	case menuCmdQuit:
 		go a.opts.quit()
 	}
@@ -648,6 +728,7 @@ func (a *winApp) showLocal() {
 	a.visible = true
 	showWindow(a.hwnd, swRestore)
 	_, _, _ = procSetForegroundWindow.Call(a.hwnd)
+	a.lastKey = ""
 	a.refresh(true)
 }
 
@@ -701,11 +782,53 @@ func (a *winApp) removeTray() {
 
 func (a *winApp) handle(hwnd, msg, wparam, lparam uintptr) uintptr {
 	switch uint32(msg) {
-	case wmCommand:
-		id := int(wparam & 0xffff)
-		notify := int((wparam >> 16) & 0xffff)
-		if lparam != 0 && notify == 0 {
-			a.onCommand(id)
+	case wmPaint:
+		var ps paintStruct
+		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		if hdc != 0 {
+			a.paint(hdc)
+			_, _, _ = procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		}
+		runtime.KeepAlive(&ps)
+		return 0
+	case wmEraseBkgnd:
+		return 1
+	case wmSize:
+		w := int(uint16(lparam))
+		h := int(uint16(lparam >> 16))
+		if w > 0 && h > 0 && (w != a.width || h != a.height) {
+			a.width, a.height = w, h
+			if a.visible {
+				a.refresh(true)
+			}
+		}
+		return 0
+	case wmGetMinMaxInfo:
+		if lparam != 0 {
+			minH := a.minH
+			if minH < 1 {
+				minH = 1
+			}
+			ow, oh := a.outerSize(winMinW, minH)
+			lp := lparam
+			ptr := *(*unsafe.Pointer)(unsafe.Pointer(&lp))
+			mmi := (*minMaxInfo)(ptr)
+			mmi.PtMinTrack.X = int32(ow)
+			mmi.PtMinTrack.Y = int32(oh)
+			runtime.KeepAlive(mmi)
+		}
+		return 0
+	case wmExitSizeMove:
+		a.autoFitHeight()
+		return 0
+	case wmLButtonDown:
+		x := int(uint16(lparam))
+		y := int(uint16(lparam >> 16))
+		for _, z := range a.zones {
+			if x >= z.x && x < z.x+z.w && y >= z.y && y < z.y+z.h {
+				a.dispatch(z.act)
+				return 0
+			}
 		}
 		return 0
 	case wmTimer:

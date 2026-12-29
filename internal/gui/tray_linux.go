@@ -144,7 +144,7 @@ const menuIntrospectXML = `<node>
     <method name="GetGroupProperties">
       <arg name="ids" type="ai" direction="in"/>
       <arg name="propertyNames" type="as" direction="in"/>
-      <arg name="properties" type="a{ia{sv}}" direction="out"/>
+      <arg name="properties" type="a(ia{sv})" direction="out"/>
     </method>
     <method name="GetProperty">
       <arg name="id" type="i" direction="in"/>
@@ -242,7 +242,7 @@ func (m *menuExport) layoutFor(id int32, depth int32, names []string) (menuLayou
 		return menuLayout{}, false
 	}
 	lay := menuLayout{ID: id, Properties: m.filter(props, names), Children: []dbus.Variant{}}
-	if id == 0 && depth != 0 {
+	if id == 0 {
 		for _, it := range trayMenuItems {
 			childProps, _ := m.propsFor(it.id)
 			lay.Children = append(lay.Children, dbus.MakeVariant(menuLayout{
@@ -263,8 +263,14 @@ func (m *menuExport) GetLayout(parentID int32, recursionDepth int32, propertyNam
 	return 1, lay, nil
 }
 
-func (m *menuExport) GetGroupProperties(ids []int32, propertyNames []string) (map[int32]map[string]dbus.Variant, *dbus.Error) {
-	out := make(map[int32]map[string]dbus.Variant)
+// menuGroupProps is one entry of GetGroupProperties' a(ia{sv}) result.
+type menuGroupProps struct {
+	ID         int32
+	Properties map[string]dbus.Variant
+}
+
+func (m *menuExport) GetGroupProperties(ids []int32, propertyNames []string) ([]menuGroupProps, *dbus.Error) {
+	out := make([]menuGroupProps, 0, len(ids))
 	if len(ids) == 0 {
 		ids = []int32{0}
 		for _, it := range trayMenuItems {
@@ -273,7 +279,7 @@ func (m *menuExport) GetGroupProperties(ids []int32, propertyNames []string) (ma
 	}
 	for _, id := range ids {
 		if props, ok := m.propsFor(id); ok {
-			out[id] = m.filter(props, propertyNames)
+			out = append(out, menuGroupProps{ID: id, Properties: m.filter(props, propertyNames)})
 		}
 	}
 	return out, nil
@@ -291,10 +297,14 @@ func (m *menuExport) GetProperty(id int32, name string) (dbus.Variant, *dbus.Err
 	return v, nil
 }
 
-func (m *menuExport) Event(id int32, eventID string, data dbus.Variant, timestamp uint32) *dbus.Error {
+func (m *menuExport) handleEvent(id int32, eventID string) {
 	if eventID == "clicked" {
 		m.tray.onMenu(id)
 	}
+}
+
+func (m *menuExport) Event(id int32, eventID string, data dbus.Variant, timestamp uint32) *dbus.Error {
+	m.handleEvent(id, eventID)
 	return nil
 }
 
@@ -304,13 +314,26 @@ func (m *menuExport) EventGroup(events []struct {
 	Data    dbus.Variant
 	Time    uint32
 }) ([]int32, *dbus.Error) {
-	return nil, nil
+	// libdbusmenu (used by Cinnamon's StatusNotifier watcher and most
+	// GTK hosts) batches menu clicks through EventGroup rather than Event.
+	errs := make([]int32, len(events))
+	for _, ev := range events {
+		m.handleEvent(ev.ID, ev.EventID)
+	}
+	return errs, nil
 }
 
-func (m *menuExport) AboutToShow(id int32) (bool, *dbus.Error) { return false, nil }
+func (m *menuExport) AboutToShow(id int32) (bool, *dbus.Error) {
+	// Our menu is static, but returning true makes hosts request a fresh
+	// layout instead of opening an empty cached popup on first right-click.
+	return true, nil
+}
 
 func (m *menuExport) AboutToShowGroup(ids []int32) ([]int32, []int32, *dbus.Error) {
-	return nil, nil, nil
+	// Ask the host to refresh every queried item for the same reason.
+	updates := make([]int32, len(ids))
+	copy(updates, ids)
+	return updates, nil, nil
 }
 
 type linuxTray struct {
@@ -373,7 +396,8 @@ func startTray(opts *Options, w *x11Window) (*linuxTray, error) {
 			"Id":                  {Value: "chunkdrop-engine"},
 			"Title":               {Value: "ChunkDrop Engine"},
 			"Status":              {Value: "Active"},
-			"WindowId":            {Value: uint32(0)},
+			"WindowId":            {Value: int32(0)},
+			"IconThemePath":       {Value: ""},
 			"IconName":            {Value: ""},
 			"IconPixmap":          {Value: icons},
 			"OverlayIconName":     {Value: ""},
@@ -419,6 +443,9 @@ func startTray(opts *Options, w *x11Window) (*linuxTray, error) {
 		tray.close()
 		return nil, err
 	}
+	// Announce the initial static layout to hosts that wait for it
+	// before querying GetLayout.
+	_ = conn.Emit(menuPath, menuIface+".LayoutUpdated", uint32(1), int32(0))
 
 	// Register with the StatusNotifierWatcher (Cinnamon, KDE, sway,
 	// etc.). No watcher / no host = no tray host: caller falls back to

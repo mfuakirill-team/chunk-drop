@@ -1,12 +1,12 @@
-//go:build !linux && !windows
+//go:build !linux && !windows && !darwin
 
 package gui
 
 import "os"
 
-// IsTerminal approximates TTY detection via ModeCharDevice (macOS and
-// other platforms have no desktop implementation yet; the value only
-// decides the default launch mode for platforms that do).
+// IsTerminal approximates TTY detection via ModeCharDevice on platforms
+// without a desktop surface; the value only decides the default launch
+// mode.
 func IsTerminal() bool {
 	for _, f := range []*os.File{os.Stdout, os.Stdin} {
 		if fi, err := f.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {

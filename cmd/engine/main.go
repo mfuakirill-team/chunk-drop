@@ -1,4 +1,4 @@
-// Command engine is the ChunkDrop desktop program (Windows + Linux):
+// Command engine is the ChunkDrop desktop program (Windows, Linux, macOS):
 // LAN HTTP server, manifest/chunk API, QR pairing, sender dashboard.
 //
 // Usage:
@@ -17,7 +17,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -41,6 +40,7 @@ import (
 	"chunkdrop/internal/ratemeter"
 	"chunkdrop/internal/relay"
 	"chunkdrop/internal/session"
+	"chunkdrop/internal/share"
 	"chunkdrop/internal/syncmesh"
 	"chunkdrop/internal/tunnel"
 	"chunkdrop/internal/upload"
@@ -48,6 +48,10 @@ import (
 )
 
 func main() {
+	if code, ok := gui.RunMacHelper(); ok {
+		os.Exit(code)
+	}
+
 	log.SetFlags(0)
 	log.SetPrefix("engine: ")
 
@@ -135,6 +139,7 @@ func main() {
 	}
 	terminal := gui.IsTerminal()
 	gui.EarlyInit(mode, terminal)
+	exePath := handleSharedExe()
 	var inst *gui.Instance
 	if mode != gui.ModeHeadless {
 		var aerr error
@@ -155,9 +160,51 @@ func main() {
 		}
 	}
 
-	if err := run(*port, *bind, *noBrowser, *wifiDirect, levelOverride, mode, terminal, inst); err != nil {
+	if err := run(*port, *bind, *noBrowser, *wifiDirect, levelOverride, mode, terminal, inst, exePath); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// handleSharedExe applies the group key embedded in a shared executable
+// name (chunk-drop-SHARE-<key>[.exe]), then suggests renaming the file
+// to the normal platform name. It returns the executable path after any
+// accepted rename.
+func handleSharedExe() string {
+	exe, err := os.Executable()
+	if err != nil {
+		log.Printf("locate executable failed: %v", err)
+		return ""
+	}
+	key, ok := share.KeyFromName(filepath.Base(exe))
+	if !ok {
+		return exe
+	}
+	if !config.ValidKey(key) {
+		log.Printf("shared executable: invalid group key in filename")
+		return exe
+	}
+	cfgPath, err := config.ConfigPath()
+	if err != nil {
+		log.Printf("shared executable: config path unavailable: %v", err)
+		return exe
+	}
+	if err := config.SaveGroupKey(cfgPath, key); err != nil {
+		log.Printf("shared executable: set group key failed: %v", err)
+		return exe
+	}
+	log.Printf("shared executable: group key set from filename")
+	target := share.DefaultName()
+	newPath, renamed, err := gui.SuggestRename(exe, target)
+	if err != nil {
+		log.Printf("shared executable: rename to %s failed: %v", target, err)
+		return exe
+	}
+	if renamed {
+		log.Printf("shared executable: renamed to %s", newPath)
+		return newPath
+	}
+	log.Printf("shared executable: suggested rename to %s", target)
+	return exe
 }
 
 func usage() {
@@ -213,7 +260,7 @@ func printVersion() {
 
 // Package main wiring note (#1.3): one shared activity feed drives both
 // the dashboard status panel and engine console lines.
-func run(portFlag int, bindFlag string, noBrowser bool, directFlag, levelOverride string, mode gui.Mode, terminal bool, inst *gui.Instance) error {
+func run(portFlag int, bindFlag string, noBrowser bool, directFlag, levelOverride string, mode gui.Mode, terminal bool, inst *gui.Instance, exePath string) error {
 	cfg, cfgPath, err := config.Load()
 	if err != nil {
 		return err
@@ -498,6 +545,8 @@ func run(portFlag int, bindFlag string, noBrowser bool, directFlag, levelOverrid
 			DashboardURL: url,
 			ConfigPath:   cfgPath,
 			LogFile:      filepath.Join(filepath.Dir(cfgPath), "engine.log"),
+			ExePath:      exePath,
+			GetGroupKey:  srv.GroupKey,
 			Terminal:     terminal,
 			ShowWindow:   mode == gui.ModeTrayWindow,
 			GetDebug:     func() bool { return logx.Current() == logx.LevelDebug },
@@ -533,14 +582,10 @@ func run(portFlag int, bindFlag string, noBrowser bool, directFlag, levelOverrid
 	}
 
 	// #4: open the dashboard in the default browser when we run in a
-	// desktop session; headless (SSH/service/container) just prints.
-	// --no-browser skips it (servers, remote desktops, scripts). A
-	// double-click launch shows the control window instead of the
-	// browser; terminal/tray starts keep the historical browser open.
+	// desktop session, for both terminal and double-click launches;
+	// headless (SSH/service/container) just prints. --no-browser skips it
+	// (servers, remote desktops, scripts).
 	wantBrowser := !noBrowser && lanip.HasGUI()
-	if app != nil && mode == gui.ModeTrayWindow {
-		wantBrowser = false
-	}
 	if wantBrowser {
 		if err := openBrowser(url); err != nil {
 			log.Printf("browser open failed (%v) — open %s manually", err, url)
@@ -1171,29 +1216,6 @@ func (a *directApplier) save(mode string) {
 		a.pending = ""
 	}
 	a.mu.Unlock()
-}
-
-// openBrowser opens the dashboard in the default browser (#4).
-// Windows: start the URL directly (ShellExecute path in cmd start).
-// Linux: xdg-open (with a browser fallback list for bare setups).
-// macOS: open(1).
-func openBrowser(url string) error {
-	switch runtime.GOOS {
-	case "windows":
-		return exec.Command("cmd", "/c", "start", "", strings.ReplaceAll(url, "&", "^&")).Run()
-	case "darwin":
-		return exec.Command("open", url).Run()
-	default:
-		for _, b := range []string{"xdg-open", "x-www-browser", "firefox", "chromium", "google-chrome"} {
-			if _, err := exec.LookPath(b); err != nil {
-				continue
-			}
-			if err := exec.Command(b, url).Start(); err == nil {
-				return nil
-			}
-		}
-		return fmt.Errorf("no browser launcher found")
-	}
 }
 
 // pickerAdapters adapts internal/picker to the api.Picker interface.

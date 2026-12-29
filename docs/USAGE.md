@@ -14,9 +14,9 @@ keys live in your home directory (paths below).
 
 You need the binary for the sending machine's OS:
 
-- **Windows 10/11 x64** → `engine-windows-amd64.exe`
-- **Linux x64** → `engine-linux-amd64`
-- **Linux ARM64** (Raspberry Pi, NAS) → `engine-linux-arm64`
+- **Windows 10/11 x64** → `chunkdrop-windows-amd64.exe`
+- **Linux x64** → `chunkdrop-linux-amd64`
+- **Linux ARM64** (Raspberry Pi, NAS) → `chunkdrop-linux-arm64`
 
 ### Build from this checkout (any machine)
 
@@ -26,12 +26,12 @@ Requirements (only for building, never for running):
 - Node.js 20.19+ (`npm`)
 
 ```bash
-make engine-win       # → bin/engine-windows-amd64.exe
-make engine-linux     # → bin/engine-linux-amd64 + bin/engine-linux-arm64
-make engine-mac       # → bin/engine-darwin-arm64 (untested, community)
+make engine-win       # → bin/chunkdrop-windows-amd64.exe
+make engine-linux     # → bin/chunkdrop-linux-amd64 + bin/chunkdrop-linux-arm64
+make engine-mac       # → bin/chunkdrop-darwin-arm64 (untested, community)
 ```
 
-Prefer a plain build for *this* machine? `make engine` → `bin/engine`.
+Prefer a plain build for *this* machine? `make engine` → `bin/chunkdrop`.
 The web app is compiled in (`go:embed`); **the binary has no external files**.
 
 ### Or copy an existing binary
@@ -41,7 +41,7 @@ box, ship `bin/` contents to the others (USB stick, scp, whatever).
 
 ### Windows unboxing
 
-1. Double-click `engine-windows-amd64.exe` (or run from PowerShell).
+1. Double-click `chunkdrop-windows-amd64.exe` (or run from PowerShell).
 2. **SmartScreen** may show "Windows protected your PC" → **More info** →
    **Run anyway** (unverified publisher, no code-signing cert — accepted
    risk, `docs/PLAN.md` §5). This appears once per machine.
@@ -95,7 +95,7 @@ nano ~/.config/chunkdrop/engine.toml  # set: group_key = "<paste output>"
 
 ```powershell
 # Windows
-.\engine-windows-amd64.exe keygen     # prints a fresh key
+.\chunkdrop-windows-amd64.exe keygen     # prints a fresh key
 notepad %APPDATA%\chunkdrop\engine.toml
 ```
 
@@ -219,22 +219,23 @@ The only Docker deployment in this repo is the **VPS hub** (a different
 program: presence + WebRTC signaling, no LAN, no files) — see
 `docs/DEPLOY-VPS.md`.
 
-### 3.2 Desktop tray and control window (Windows + Linux)
+### 3.2 Desktop tray and control window (Windows, Linux, macOS)
 
 The engine has a small desktop surface: a **tray icon** (StatusNotifierItem
-on Linux; the notification area on Windows) and an **Engine control window**.
-It is a control surface only — the transfer dashboard still lives in your
-browser.
+on Linux; the notification area on Windows; menu-bar icon on macOS) and an
+**Engine control window** rendered with the same dark-header layout on all
+three platforms. It is a control surface only — the transfer dashboard
+still lives in your browser.
 
 How it starts:
 
 | Launch | Result |
 |---|---|
-| **Double-click** the Windows exe (or `./engine` from a Linux file manager) | Tray icon + control window; the short-lived console window is hidden on Windows; no browser pop-up. If no tray host is available the window opens directly. |
-| **From a terminal** (`./engine`, `cmd`, PowerShell) | Tray icon + current behavior (browser opens unless `--no-browser`); no control window at startup. The console stays attached — wait/exit/`Ctrl+C` are unchanged. |
+| **Double-click** the Windows exe (or a Linux/macOS file-manager launch) | Tray/menu-bar icon + control window; the short-lived console window is hidden on Windows; the web dashboard opens in the default browser unless `--no-browser`. If no tray host is available the window opens directly. |
+| **From a terminal** (`cmd`, PowerShell, `./chunkdrop`) | Tray/menu-bar icon + browser dashboard (unless `--no-browser`); no control window at startup. The console stays attached — wait/exit/`Ctrl+C` are unchanged. |
 | `--gui` | Force tray + control window (clear error when there is no desktop session). |
 | `--no-gui` | Disable tray and window — the historical headless behavior. |
-| SSH / no display / no session bus (Linux), or macOS/other (no native surface yet) | Unchanged headless/terminal behavior automatically. |
+| SSH / no display / no session bus (Linux), SSH session (macOS), other platforms | Unchanged headless/terminal behavior automatically. |
 
 The control window shows:
 
@@ -248,21 +249,35 @@ The control window shows:
   startup.
 - **Show logs / Hide logs** — collapsed by default; expands the window with
   the last live log lines (same lines as the terminal, timestamped, with the
-  log-file path next to it).
-- A status line with the engine version and the current **Direct link** state.
+  log-file path next to it). The window auto-sizes its height to the content,
+  can be resized horizontally (controls wrap on narrow widths), and the log
+  pane expands to fill extra height.
+- **SHARE EXE WITH KEY** (Windows + Linux + macOS) — opens a save dialog and
+  writes a copy of the running executable named
+  `chunk-drop-SHARE-<group-key>[.exe]` (using the device's current group
+  key). Give that file to another person: when they run it, it writes the
+  group key into their config on first init and offers to rename itself to
+  the normal platform name (`chunkdrop-windows-amd64.exe` /
+  `chunkdrop-linux-amd64` / `chunkdrop-darwin-arm64`). On Linux the dialog
+  uses `zenity`/`kdialog` when available; on macOS it uses the native file
+  panel through `osascript`; either falls back to `~/Downloads`.
+- The header shows the current **Direct link** state; action feedback
+  (copied, opened, errors) appears briefly as a toast.
 
-The **X** button hides the window to the tray (the engine keeps running);
-use the tray icon to reopen it. Quit from the tray menu (**Quit**) or press
-`Ctrl+C` in the terminal. Tray menu: **Open window**, **Open dashboard**,
-**Open sync folder**, **Open config folder**, **Quit**; its tooltip is the
-dashboard URL, and clicking the icon opens/focuses the window.
+The **X** button (red close button on macOS) hides the window to the tray /
+menu-bar icon (the engine keeps running); use the icon to reopen it. Quit
+from the tray menu (**Quit**) or press `Ctrl+C` in the terminal. Tray menu:
+**Open window**, **Open dashboard**, **Open sync folder**, **Open config
+folder**, **Quit**; its tooltip is the dashboard URL, and clicking the icon
+opens/focuses the window (on macOS the menu-bar icon opens this menu).
 
 Starting the engine a second time while the desktop surface is already
 running does not start a second engine: it focuses/opens the existing
 window and exits cleanly (`--no-gui` keeps the old multi-instance behavior).
 Linux GUI is tested against Cinnamon/X11 (XWayland also works); Windows 10/11
-is the other primary target. macOS currently keeps the terminal/browser
-behavior (no tray/window); Direct link there remains `unsupported`.
+is the other primary target. macOS has the same control window and menu-bar
+surface (AppKit helper process; Apple Silicon build); Direct link there
+remains `unsupported`.
 
 ---
 
@@ -556,7 +571,7 @@ control window (§3.2). Look for the ChunkDrop tray icon (click it to reopen
 the window), and read `%APPDATA%\chunkdrop\engine.log` or the window's
 **Show logs** pane for output and any startup error. To watch startup output
 live instead, run from PowerShell (`cd` to the folder,
-`.\engine-windows-amd64.exe`) or pass `--no-gui`. SmartScreen refusals close
+`.\chunkdrop-windows-amd64.exe`) or pass `--no-gui`. SmartScreen refusals close
 the window silently — run via right-click → **Run anyway** once.
 
 ### 5.8 Restart / resume behavior — quick table
@@ -891,7 +906,7 @@ browser, and the exact step from this guide.
 | Upload direction (phone → PC) | ✅ M1 |
 | Internet mode via VPS hub | ✅ M2 steps ①–⑤ (presence, tunnel, relay fallback, global mesh mode, live speed columns) |
 | Direct link (engine↔engine WiFi Direct, different WiFi networks) | ✅ feature D — Windows↔Linux + Linux↔Linux paths built; real-radio pass pending (DEVICE-TESTS.md §G) |
-| Desktop tray + Engine control window (Windows, Linux/X11; GUI start mode) | ✅ built — device pass pending (DEVICE-TESTS.md §H); macOS keeps terminal/browser behavior |
+| Desktop tray + Engine control window (Windows, Linux/X11, macOS; GUI start mode) | ✅ built — device pass pending (DEVICE-TESTS.md §H) |
 | Rotating `engine.log` (1 MiB × 3) + live debug toggle | ✅ built |
 | Resume-after-close for receivers | ⬜ M3 |
 | Real-device test matrix (iPhone/Android/Windows engines) | ⬜ needs hardware |
